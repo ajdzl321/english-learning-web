@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17293f">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; upgrade-insecure-requests">
+  <title>My English · 누적 복습</title>
+  <link rel="stylesheet" href="assets/app.css">
+  <script defer src="assets/app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="hero">
+      <div class="eyebrow"><span class="logo-dot"></span> PRIVATE ENGLISH LEARNING</div>
+      <div class="hero-head"><div><h1>매일의 영어를, 나만의 표현으로.</h1><p>직접 쓴 문장 · 원어민 회화 · 핵심 표현 · 말하기 복습</p></div><button id="refresh" class="button secondary" type="button" aria-label="최신 데이터 다시 불러오기">↻ 새로고침</button></div>
+      <div class="stats" id="stats" hidden>
+        <div><strong id="s-lessons">—</strong><span>학습 기록</span></div><div><strong id="s-vocab">—</strong><span>핵심 표현</span></div><div><strong id="s-exp">—</strong><span>응용 문장</span></div><div><strong id="s-quiz">—</strong><span>복습 퀴즈</span></div>
+      </div>
+    </header>
+    <main>
+      <section id="locked" class="unlock surface" aria-labelledby="unlockTitle">
+        <div class="lock-visual">🔐</div><div><p class="eyebrow dark">ENCRYPTED STUDY ARCHIVE</p><h2 id="unlockTitle">내 영어 기록 열기</h2><p>학습 내용은 암호화되어 게시됩니다. 처음 한 번만 개인 복호화 키 파일을 선택하세요. 이 기기에서는 키를 안전한 브라우저 저장소에 기억하도록 시도합니다.</p></div>
+        <label class="button primary upload-key" for="privateKey">복호화 키 파일 선택 (.pem)</label><input id="privateKey" type="file" accept=".pem,.key,text/plain" hidden>
+        <p class="hint">개인 키는 GitHub에 업로드되지 않고, 현재 브라우저 안에서만 복호화에 사용됩니다. 다른 기기에서는 다시 불러와야 합니다.</p><p id="lockStatus" class="status" role="status">암호화된 학습 데이터 확인 중…</p>
+      </section>
+      <section id="content" hidden>
+        <div class="toolbar surface"><div class="filter"><label for="search">학습 내용 검색</label><input id="search" type="search" placeholder="예: housework, 진공, fall behind" autocomplete="off"></div><div class="filter"><label for="date">학습 날짜</label><select id="date"><option value="">전체 기록</option></select></div><div class="filter"><label for="rate">발음 속도</label><select id="rate"><option value="0.75">0.75× 느리게</option><option selected value="1">1× 보통</option><option value="1.15">1.15× 빠르게</option></select></div></div>
+        <div class="columns">
+          <aside class="sidebar surface"><div class="section-title"><h2>날짜별 학습</h2><span id="recordCount" class="meta"></span></div><div id="lessonNav" class="lesson-nav" aria-label="학습 기록 목록"></div></aside>
+          <section class="details surface" id="detail" aria-label="선택한 학습 내용">
+            <div class="empty">학습 기록을 선택하세요.</div>
+          </section>
+        </div>
+        <section class="practice surface"><div class="section-title"><h2>스스로 말하기 · 오답 복습</h2><span class="meta" id="practiceCounter"></span></div><p class="hint">한국어를 보고 직접 말하거나 적은 뒤 정답을 확인해 보세요. 틀린 문장은 이 기기에 표시됩니다.</p>
+          <div class="practice-options"><label for="practiceScope">범위 <select id="practiceScope"><option value="selected">현재 학습</option><option value="all">전체 학습</option></select></label><label for="practiceMode">학습 유형 <select id="practiceMode"><option value="writing">원문 작문</option><option value="expansion">응용 문장</option><option value="quiz">복습 퀴즈</option><option value="wrong">다시 연습할 문장</option></select></label><button type="button" class="button primary" id="startPractice">학습 시작</button></div>
+          <div id="practiceCard" hidden><div class="card-count" id="pPosition"></div><h3 id="pQuestion"></h3><textarea id="pDraft" rows="3" placeholder="영어로 표현해 보세요 (선택)"></textarea><div class="practice-actions"><button type="button" class="button secondary" id="showAnswer">정답 보기</button><button type="button" class="button secondary" id="skip">다음 문제</button></div><div id="pAnswerBox" hidden><p id="pAnswer"></p><p class="hint" id="pExtra"></p><div class="practice-actions"><button type="button" class="button secondary" id="speakAnswer">▶ 정답 듣기</button><button type="button" class="button danger" id="markWrong">다시 연습</button><button type="button" class="button success" id="markRight">기억함</button></div></div></div>
+          <p class="status" id="practiceStatus" role="status"></p>
+        </section>
+        <footer><span id="lastDate"></span><button type="button" id="forgetKey" class="link-button">이 기기의 복호화 키 삭제</button><span>개인 키를 잃어버리지 않도록 별도로 보관하세요.</span></footer>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

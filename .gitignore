@@ -1,0 +1,15 @@
+# Never publish source exports or any private key material.
+*.private.pem
+*private_key*
+*private-key*
+*_unencrypted.*
+source_archive/
+source_exports/
+__pycache__/
+.pytest_cache/
+.DS_Store
+reports/
+*.html.source
+*_plain*.json
+*.pem.private
+*.zip

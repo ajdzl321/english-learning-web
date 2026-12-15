@@ -1,0 +1,11 @@
+# English Learning Web - operations
+
+1. In the `english-learning-web` repository, open **Settings → Pages → Build and deployment → Source → GitHub Actions**. This is required exactly once. No custom domain is required.
+2. In **Actions → Agent-S guard and deploy** confirm `check` PASS and `deploy` PASS. Your stable site is `https://ajdzl321.github.io/english-learning-web/` (not live until successful deploy).
+3. On Android, open the site in Chrome. Choose your recovery private `.pem` file **on your phone**. This file must never be uploaded to GitHub or copied into a public issue. The site imports a non-exportable key and tries to remember it in browser IndexedDB; browser storage removal can require reimport.
+4. Use Search, Date, Listen, 0.75× / 1× / 1.15× and Practice/Mark Wrong. Your quiz progress is local on that device only.
+5. To publish a lesson, re-export the cumulative Drive dashboard to a **private local path** and run: `python -m pip install -r requirements.txt`, then `python scripts/build_encrypted.py --source /private/path/dashboard.html --public-key keys/reader_public.pem --output data/lessons.enc.json`, then `python scripts/agent_guard.py --private-key /private/path/recovery.pem --report /private/path/report.json`, then commit only `data/lessons.enc.json` after checks succeed.
+6. New ciphertext triggers `check`, and if successful then `deploy`. The **same URL** is updated. Refresh the page; the browser requests new encrypted data with cache bypass.
+7. Do **not** commit plaintext HTML, JSON exports, source docs, or a private PEM. Public code/URL is accessible by anyone but only someone with the private key can decrypt data. GitHub Pages is not authentication.
+8. On failure, review the Action's Agent-S validation artifact (`guardian_report.json`, metadata only), fix the targeted failure and push. To roll back, revert the latest repository commit and redeploy.
+9. Direct Google Drive API-to-GitHub automated sync needs user authorization and credentials; it is intentionally **not** enabled. This prevents secret exposure or an unreviewed public publishing path.

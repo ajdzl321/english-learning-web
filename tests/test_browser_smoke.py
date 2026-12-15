@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Mobile UI smoke test with browser-network isolation.
+
+This environment blocks Chromium navigation, so the test loads the *unaltered*
+application JavaScript into a synthetic document and mocks network/WebCrypto
+responses with a previously verified, locally decrypted dataset.
+
+Actual AES/RSA cryptography is separately checked by Agent-S S08.
+Browser secure-origin, on-device Key persistence, and live Pages serving require
+real-device or external hosted-site verification; this test does NOT claim those.
+Private key and screenshots must remain outside public Git.
+"""
+import argparse
+import base64
+import gzip
+import json
+import re
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT=Path(__file__).resolve().parents[1]
+
+def get_payload(key_file):
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    from cryptography.hazmat.primitives.asymmetric import padding as pad
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    env=json.loads((ROOT/'data/lessons.enc.json').read_text())
+    raw=lambda x:base64.b64decode(env[x])
+    prv=load_pem_private_key(Path(key_file).read_bytes(),password=None)
+    aes=prv.decrypt(raw('wrappedKey'),pad.OAEP(mgf=pad.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+    plain=gzip.decompress(AESGCM(aes).decrypt(raw('iv'),raw('ciphertext'),None))
+    return json.loads(plain)
+
+def run(private_key,screenshots=None):
+    data=get_payload(private_key)
+    # Fake WebCrypto only for the UI test, so UI uses real, unchanged application JS.
+    zipped=gzip.compress(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode('utf8'))
+    gz64=base64.b64encode(zipped).decode()
+    with sync_playwright() as pl:
+        browser=pl.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+        context=browser.new_context(viewport={'width':390,'height':844},device_scale_factor=2,is_mobile=True,has_touch=True)
+        page=context.new_page()
+        errors=[];page.on('pageerror',lambda err:errors.append(str(err)))
+        template=(ROOT/'index.html').read_text('utf-8')
+        # CSP is still checked by Agent-S; remove only in this synthetic test to
+        # permit injecting the locally served application without page navigation.
+        template=re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>', '',template)
+        template=template.replace('<script defer src="assets/app.js"></script>','')
+        page.set_content(template)
+        page.add_style_tag(content=(ROOT/'assets/app.css').read_text('utf-8'))
+        page.evaluate('''(b64) => {
+           const zipped=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+           const envelope={format:'ELW1',wrappedKey:'YQ==',iv:'AQIDBAUGBwgJCgsM',ciphertext:'YQ=='};
+           window.fetch=async () => ({ok:true,json:async()=>envelope});
+           Object.defineProperty(window,'crypto',{configurable:true,value:{subtle:{
+              importKey: async ()=>({type:'non-exportable-test-key'}),
+              decrypt: async (algorithm)=>algorithm.name==='RSA-OAEP'?new Uint8Array(32).buffer:zipped.buffer
+           }}});
+        }''',gz64)
+        assert page.locator('#locked').is_visible()
+        assert not page.locator('#content').is_visible()
+        page.add_script_tag(content=(ROOT/'assets/app.js').read_text('utf-8'))
+        # Fake a user-selected PEM file; the file is never exposed to the page.
+        page.locator('#privateKey').set_input_files(files=[{'name':'recovery.pem','mimeType':'text/plain','buffer':b'-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----'}])
+        page.locator('#stats').wait_for(state='visible',timeout=10000)
+        assert page.locator('#s-lessons').inner_text()=='16'
+        assert page.locator('#s-vocab').inner_text()=='160'
+        assert page.locator('#s-exp').inner_text()=='192'
+        assert page.locator('#s-quiz').inner_text()=='61'
+        assert page.locator('.lesson-btn').count()==16
+        assert '2026-12-15' in page.locator('#lastDate').inner_text()
+        page.locator('#search').fill('housework')
+        assert 0<page.locator('.lesson-btn').count()<16
+        page.locator('#search').fill('')
+        page.locator('#date').select_option('2026-12-15')
+        assert page.locator('.lesson-btn').count()==1
+        page.locator('#date').select_option('')
+        page.locator('button[data-tab="vocab"]').first.click()
+        assert page.locator('.lesson-body .vitem').count()==10
+        page.locator('button[data-tab="expansion"]').first.click()
+        assert page.locator('.lesson-body details').count()==12
+        page.locator('button[data-tab="quiz"]').first.click()
+        assert page.locator('.lesson-body details').count()==4
+        page.locator('button[data-tab="sentences"]').first.click()
+        assert page.locator('.lesson-body .speak').count()>0
+        page.locator('#practiceMode').select_option('expansion')
+        page.locator('#startPractice').click()
+        assert page.locator('#practiceCard').is_visible()
+        page.locator('#showAnswer').click()
+        assert page.locator('#pAnswerBox').is_visible()
+        page.locator('#markWrong').click()
+        page.locator('#practiceMode').select_option('wrong')
+        page.locator('#startPractice').click()
+        assert page.locator('#practiceCard').is_visible(),'Wrong-answer pool not saved'
+        page.locator('#showAnswer').click()
+        page.locator('#markRight').click()
+        page.locator('#refresh').click()
+        page.wait_for_timeout(100)
+        assert page.locator('#s-lessons').inner_text()=='16'
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'),'Mobile horizontal overflow'
+        if screenshots:
+            Path(screenshots).mkdir(parents=True,exist_ok=True)
+            page.screenshot(path=str(Path(screenshots)/'mobile_unlocked.png'),full_page=True)
+        assert not errors,errors
+        browser.close()
+        print('MOBILE_UI_MOCK_SMOKE_PASS: 16 lessons, 160 expressions, 192 expansions, 61 quizzes; search, date, tabs, practice, refresh, responsive')
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--private-key',required=True);p.add_argument('--screenshots');a=p.parse_args();run(a.private_key,a.screenshots)

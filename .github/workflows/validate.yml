@@ -1,0 +1,59 @@
+name: Agent-S guard and deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Daily 06:00 UTC = 15:00 KST; schedule is best-effort, not guaranteed exact.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install validation dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Agent-S quality, privacy, and source gates
+        run: python scripts/agent_guard.py --report guardian_report.json
+      - name: Unit and regression checks
+        run: python tests/test_pipeline.py
+      - name: Store metadata-only validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-s-validation
+          path: guardian_report.json
+          if-no-files-found: ignore
+          retention-days: 14
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload static encrypted site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

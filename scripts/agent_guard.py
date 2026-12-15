@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Agent-S: deterministic independent release supervisor for English Learning Web.
+
+Runs read-only, blocks publish on any FAIL; never logs lesson plaintext or keys.
+Use --private-key only on a trusted local computer/session (never in public CI).
+"""
+from __future__ import annotations
+import argparse
+import base64
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from html.parser import HTMLParser
+
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED = {'index.html','README.md','assets/app.css','assets/app.js',
+    'data/lessons.enc.json','keys/reader_public.pem','scripts/build_encrypted.py',
+    'scripts/agent_guard.py','tests/test_pipeline.py','tests/test_browser_smoke.py',
+    '.github/workflows/validate.yml','.nojekyll','.gitignore',
+    'requirements.txt','docs/OPERATIONS.md','docs/DECISIONS.md'}
+UNSAFE_NAMES = re.compile(r'(?:private.*key|secret|token|\.env|source[_ -]?exports?|unencrypt|google.*export)',re.I)
+PRIVATE_MARKER = re.compile(rb'(?m)^\s*-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
+
+class Scanner(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.ids=[]; self.links=[]; self.inline_scripts=0; self.errors=[]
+    def handle_starttag(self, tag, attrs):
+        a=dict(attrs)
+        if a.get('id'): self.ids.append(a['id'])
+        if tag=='script':
+            if not a.get('src'): self.inline_scripts+=1
+            else: self.links.append(a['src'])
+        if tag=='link' and a.get('rel')=='stylesheet': self.links.append(a.get('href',''))
+        if any(n.lower().startswith('on') for n,v in attrs):self.errors.append('inline event attribute')
+
+class Guard:
+    def __init__(self): self.checks=[]
+    def check(self, name, ok, description):
+        self.checks.append({'gate':name,'status':'PASS' if ok else 'FAIL','message':description})
+    def execute(self, args):
+        paths=[x for x in ROOT.rglob('*') if x.is_file() and '.git' not in x.relative_to(ROOT).parts and '__pycache__' not in x.parts]
+        paths=[x for x in paths if not any(part.startswith('.pytest_cache') for part in x.parts)]
+        unexpected=sorted(str(x.relative_to(ROOT)) for x in paths if str(x.relative_to(ROOT)) not in EXPECTED)
+        missing=sorted(EXPECTED-set(str(x.relative_to(ROOT)) for x in paths))
+        self.check('S01_SCOPE',not unexpected and not missing,f'Allowlisted files; unexpected={len(unexpected)}, missing={len(missing)}')
+        suspect=[]
+        for p in paths:
+            n=str(p.relative_to(ROOT))
+            if UNSAFE_NAMES.search(n): suspect.append(n)
+            if PRIVATE_MARKER.search(p.read_bytes()):suspect.append(n)
+        self.check('S02_PRIVACY',not suspect,f'Forbidden secrets/filenames={len(suspect)}')
+        env={}
+        try:
+            env=json.loads((ROOT/'data/lessons.enc.json').read_text('utf-8'))
+            fields={'format','alg','keyId','wrappedKey','iv','ciphertext'}
+            key_fields=set(env)
+            wrapped=base64.b64decode(env['wrappedKey'],validate=True)
+            iv=base64.b64decode(env['iv'],validate=True)
+            blob=base64.b64decode(env['ciphertext'],validate=True)
+            valid=key_fields==fields and env['format']=='ELW1' and env['alg']=='RSA-OAEP-SHA256+AES-256-GCM+gzip' and len(iv)==12 and len(wrapped)==384 and len(blob)>2000 and re.fullmatch(r'[a-f0-9]{20}',env['keyId']) and not any(x in env for x in ('lessons','cards','tabs'))
+        except (OSError,KeyError,ValueError,TypeError) as e: valid=False;wrapped=b'';iv=b'';blob=b''
+        self.check('S03_CIPHERTEXT',bool(valid),'Encrypted envelope and strict shape/lengths only')
+        try:
+            from cryptography.hazmat.primitives import serialization
+            pub=serialization.load_pem_public_key((ROOT/'keys/reader_public.pem').read_bytes())
+            pk=pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
+            kid=hashlib.sha256(pk).hexdigest()[:20]
+            ok=bool(valid) and pub.key_size==3072 and kid==env['keyId']
+        except (ValueError,FileNotFoundError,ModuleNotFoundError,AttributeError): ok=False
+        self.check('S04_KEY_MATCH',ok,'Public key matches ciphertext key fingerprint; private key absent')
+        try:
+            page=(ROOT/'index.html').read_text('utf-8'); js=(ROOT/'assets/app.js').read_text('utf-8')
+            parser=Scanner();parser.feed(page)
+            ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus'}
+            valid_markup=(not parser.errors and not parser.inline_scripts and len(parser.ids)==len(set(parser.ids)) and ids.issubset(parser.ids) and set(parser.links)=={'assets/app.css','assets/app.js'} and all((ROOT/p).is_file() for p in parser.links))
+            csp='Content-Security-Policy' in page and "script-src 'self'" in page
+            no_external=not re.search(r'\bhttps?://(?!docs\.google\.com)',js)
+            self.check('S05_UI',valid_markup and csp and no_external,'Expected controls, unique IDs, CSP, no inline handlers/scripts')
+            p=subprocess.run(['node','--check',str(ROOT/'assets/app.js')],capture_output=True,text=True,timeout=20)
+            self.check('S06_JS_PARSE',p.returncode==0,'JavaScript syntax verified by Node.js')
+        except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+            self.check('S05_UI',False,'UI parse error')
+            self.check('S06_JS_PARSE',False,'JS static check unavailable')
+        wf=(ROOT/'.github/workflows/validate.yml').read_text('utf-8')
+        self.check('S07_CI',all(x in wf for x in ['scripts/agent_guard.py','needs: check','deploy-pages@v4','schedule:','if: github.event_name']), 'Push and scheduled guard, deploy requires prior passing checks')
+        if args.private_key:
+            try:
+                import gzip
+                from cryptography.hazmat.primitives.serialization import load_pem_private_key
+                from cryptography.hazmat.primitives.asymmetric import padding as asympadding
+                from cryptography.hazmat.primitives import hashes
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                prv=load_pem_private_key(Path(args.private_key).read_bytes(),password=None)
+                aes=prv.decrypt(wrapped,asympadding.OAEP(mgf=asympadding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+                data=json.loads(gzip.decompress(AESGCM(aes).decrypt(iv,blob,None)))
+                lessons=data['lessons'];c=data['counts']
+                expected_counts={'lessons':len(lessons),'expressions':10*len(lessons),'expansion':sum(sum(x['type']=='expansion' for x in l['cards']) for l in lessons),'quiz':sum(sum(x['type']=='quiz' for x in l['cards']) for l in lessons),'writing':sum(sum(x['type']=='writing' for x in l['cards']) for l in lessons)}
+                valid_payload=(data['schema']==1 and c==expected_counts and len(set(x['id'] for x in lessons))==len(lessons) and all(l['date'] and l['title'] and all(v in l['tabs'] for v in ('sentences','vocab','expansion','quiz')) and sum(x['type']=='expansion' for x in l['cards'])==12 for l in lessons))
+                if args.expected_count: valid_payload=valid_payload and len(lessons)==args.expected_count
+                self.check('S08_DECRYPT_AND_COUNTS',valid_payload,f'Decrypt and reconcile lesson counts: lessons={len(lessons)}, expressions={c["expressions"]}, expansion={c["expansion"]}, quiz={c["quiz"]}')
+            except Exception as e:
+                self.check('S08_DECRYPT_AND_COUNTS',False,'Decryption/integrity check failed (no private details logged)')
+        summary={'agent':'Agent-S Release Supervisor','policy':'goal-first scope control; security and quality gates; halt on failure','date_utc':datetime.now(timezone.utc).isoformat(),'status':'PASS' if all(c['status']=='PASS' for c in self.checks) else 'BLOCKED','checks':self.checks,'private_key_logged':False}
+        if args.report:
+            dest=Path(args.report);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+        for c in self.checks:print(f"[{c['status']}] {c['gate']} {c['message']}")
+        print('GUARD_RESULT',summary['status'])
+        return 0 if summary['status']=='PASS' else 1
+
+if __name__=='__main__':
+    a=argparse.ArgumentParser();a.add_argument('--private-key');a.add_argument('--expected-count',type=int,default=0);a.add_argument('--report');sys.exit(Guard().execute(a.parse_args()))
