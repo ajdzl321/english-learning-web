@@ -52,3 +52,9 @@ Run `python tests/test_pipeline.py` locally. CI checks that the public repositor
 ## Release supervision
 
 `Agent-S` is a deterministic release supervisor that checks scope, privacy, key fingerprints, encrypted dataset envelopes, incremental manifest referential integrity, JavaScript syntax, and UI control contracts. It executes on every push and (best effort) daily via GitHub Actions. A failed check blocks the deploy job. Local verification with `--private-key` also decrypts and reconciles lesson/quiz counts, and `tests/test_browser_smoke.py` exercises the UI with mocked browser cryptography when real browser navigation is restricted. See `docs/DECISIONS.md`.
+
+## V1.3 · Google Drive autonomous incremental sync
+
+New `#영어기록` lessons saved as native Google Docs in the designated folder can be collected by the nightly **Agent-S** GitHub Action. The workflow reads only the shared folder using a dedicated read-only Google service account, converts fully structured lessons, encrypts each new lesson with the existing RSA **public** key, verifies the unchanged baseline and new additions, and publishes the encrypted changes. The old 16 lessons and existing browser private-key workflow are unchanged. With missing credentials, sync explicitly reports `NOT_CONFIGURED` and does not claim automation success.
+
+Set up is in [`docs/GOOGLE_DRIVE_SYNC.md`](docs/GOOGLE_DRIVE_SYNC.md). Never commit any Google credentials or original learning text.

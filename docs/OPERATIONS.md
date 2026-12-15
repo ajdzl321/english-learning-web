@@ -18,3 +18,7 @@ Use `python scripts/add_lesson.py --source /private/new_lesson.json` and publish
 ### Deployment reliability: three-job barrier
 
 The workflow now runs `check → package → deploy` as separate jobs. `package` copies **only** public UI and encrypted data to `site/`, then uploads it via `upload-pages-artifact@v3`. `deploy` consumes the artifact from a separate job using `deploy-pages@v4`. This prevents the same-job artifact lookup issue observed during the first Pages activation retry and avoids publishing development scripts and documentation under the Pages URL. A failed Agent-S validation stops both later jobs.
+
+## V1.3 automatic Google Drive collection
+
+See `docs/GOOGLE_DRIVE_SYNC.md` for the required **one-time Google service account setup**, folder-sharing precautions, GitHub secret names, schedules, validation and rollback. Existing V1.2 functions and browser recovery key are unchanged. The service-account JSON is **never** the browser recovery PEM. Without the two required GitHub secrets, daily GitHub checks still run, but Drive collection is explicitly `NOT_CONFIGURED`.

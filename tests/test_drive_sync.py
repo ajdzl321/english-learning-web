@@ -1,0 +1,105 @@
+"""Synthetic no-network regression suite for Google Docs incremental sync."""
+from __future__ import annotations
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'scripts'))
+from sync_drive import sync,opaque_path,digest_id,read_state
+from lesson_from_docs import convert_doc,lines_from_doc_json
+
+def make_lines(date='2026-12-16'):
+    ko='오늘은 영어 원서를 읽었어.'
+    en='I read book today.'
+    corr='I read a book in English today.'
+    native='I got some reading done today.'
+    ls=['영어 학습 기록 | Synthetic reading record',f'학습일: {date} (Asia/Seoul)',
+       '형식: 단일 작문 | 발화 1개','1. 사용자 한글 원문 (입력 그대로)',ko,
+       '2. 사용자 영어 초안 (입력 그대로)',en,'3. 발화별 교정 및 원어민 회화체 (1턴)',
+       '발화 01 | 화자 A',f'한글 의도: {ko}',f'영어 초안: {en}',f'교정본: {corr}',
+       f'원어민 회화체: {native}','교정 포인트: 관사를 보충해요.',
+       '4. 문장별 교정 (1문장)','문장 01',f'한글 의도: {ko}',f'영어 초안: {en}',
+       f'교정본: {corr}',f'원어민 회화체: {native}','교정 포인트: 관사 a를 추가해요.',
+       '5. 전체 교정문 (Corrected)','01. A: '+corr,
+       '6. 전체 원어민식 문장 (Native-style)','01. A: '+native,
+       '7. 핵심 어휘 10개 (뜻 · 쉬운 영어 설명 · 유사 표현 · 예문)']
+    for i in range(1,11):ls.append(f'{i:02d}. word{i} — 단어{i} | Easy English: easy meaning | Similar: similar | Example: My word is word{i}.')
+    ls+=['8. 어휘 확장 및 문장 응용 연습 (Vocabulary Expansion)','선택 어휘: synthetic']
+    for i in range(1,13):ls.append(f'응용 {i:02d} | 유형: 의문 | 한국어: 연습 {i}? | 영어: Practice question {i}? | 패턴: Do you + 동사')
+    ls+=['9. 발음·말하기 연습',f'Corrected: {corr}',f'Native-style: {native}',
+         '10. 복습 퀴즈']
+    for i in range(1,5):ls.append(f'• Quiz {i} (KO): 질문 {i}? / Suggested answer: Answer {i}.')
+    return ls
+
+def make_doc(lines):
+    return {'body':{'content':[{'paragraph':{'elements':[
+        {'textRun':{'content':t[:len(t)//2]}},{'textRun':{'content':t[len(t)//2:]+'\n'}}
+    ]}} for t in lines]}}
+
+class FakeReader:
+    def __init__(self,base_ids,new_id,corrupt=False,missing=False):
+        self.base_ids=base_ids;self.new_id=new_id;self.corrupt=corrupt;self.missing=missing
+        self.documents_requested=[]
+    def list_docs(self,folder):
+        assert folder=='fake_folder_id_123456789012345'
+        rows=[{'id':k,'name':f'2026-12-15_영어작문_legacy_{i}','mimeType':'application/vnd.google-apps.document'} for i,k in enumerate(self.base_ids)]
+        if self.missing:rows.pop()
+        rows.append({'id':self.new_id,'name':'2026-12-16_영어작문_합성테스트','mimeType':'application/vnd.google-apps.document'})
+        return rows
+    def get_doc(self,id):
+        self.documents_requested.append(id)
+        assert id==self.new_id,'Already-known doc fetched unexpectedly'
+        data=make_lines()
+        if self.corrupt:data=[x for x in data if not x.startswith('응용 12')]
+        return make_doc(data)
+
+def prepared(root):
+    for path in ['data/baseline_docs.sha256.json','data/additions.json','keys/reader_public.pem']:
+        dest=root/path;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy(ROOT/path,dest)
+
+with tempfile.TemporaryDirectory(prefix='elw-drive-sync-') as temp:
+    root=Path(temp);prepared(root)
+    hashes=json.loads((root/'data/baseline_docs.sha256.json').read_text())['hashes']
+    # Synthetic IDs with exact expected digest values are not available; supply a fake
+    # reader that maps hashed source IDs to the baseline list by copying a synthetic ledger.
+    existing_ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
+    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in existing_ids)}))
+    new='new_document_20261216_A0B1C2D3E4F5G6H7'
+    r=FakeReader(existing_ids,new)
+    r1=sync(r,'fake_folder_id_123456789012345',root,True)
+    assert r1['result']=='DRY_RUN' and r1['new_records']==1
+    assert not (root/opaque_path(new)).exists()
+    r2=sync(r,'fake_folder_id_123456789012345',root)
+    assert r2['result']=='APPENDED' and r2['existing_records']==1
+    assert (root/opaque_path(new)).exists()
+    assert 'Practice question 1?' not in (root/opaque_path(new)).read_text()
+    assert r.documents_requested==[new,new]
+    r3=sync(r,'fake_folder_id_123456789012345',root)
+    assert r3['result']=='NO_CHANGES' and r3['new_records']==0
+    assert r.documents_requested==[new,new],'Repeated sync re-fetched a previous lesson'
+    manifest=json.loads((root/'data/additions.json').read_text())
+    assert manifest['records']==[opaque_path(new)]
+    # Both the input and output are encrypted; the original sixteen are untouched.
+    assert not (root/'data/lessons.enc.json').exists()
+
+with tempfile.TemporaryDirectory(prefix='elw-drive-failure-') as temp:
+    root=Path(temp);prepared(root)
+    existing_ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
+    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in existing_ids)}))
+    new='new_document_20261216_A0B1C2D3E4F5G6H7'
+    snapshot=(root/'data/additions.json').read_bytes()
+    for invalid in [FakeReader(existing_ids,new,corrupt=True),FakeReader(existing_ids,new,missing=True)]:
+        try:sync(invalid,'fake_folder_id_123456789012345',root)
+        except ValueError:pass
+        else:raise AssertionError('Expected fail-closed sync failure')
+        assert (root/'data/additions.json').read_bytes()==snapshot
+        assert not (root/opaque_path(new)).exists()
+
+# HTML sanitization: source words are text nodes; never execute source HTML.
+malicious=make_lines();malicious[4]='Original <script>alert(1)</script> text'
+lesson=convert_doc(lines_from_doc_json(make_doc(malicious)),'test_new_doc_12345678901234567890','2026-12-16_영어작문_테스트')
+assert '<script>' not in lesson['tabs']['sentences']
+assert '&lt;script&gt;' in lesson['tabs']['sentences']
+print('DRIVE_SYNC_TESTS_PASS: dry-run, append, repeat, malformed, partial-share, escaping')

@@ -1,11 +1,13 @@
-name: Agent-S guard and deploy
+name: Agent-S guard, Drive sync and deploy
 on:
   push:
     branches: [main]
   pull_request:
   schedule:
-    # 06:00 UTC = 15:00 KST. Best effort; GitHub may delay scheduled jobs.
+    # Daily quality check at 15:00 KST. Scheduled workflows can be delayed.
     - cron: '0 6 * * *'
+    # Drive scan at 00:37 KST the following day (best effort).
+    - cron: '37 15 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,10 +17,74 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 jobs:
-  check:
+  sync:
+    # On PR/push, never expose Google credentials. Only trusted default-branch
+    # schedules/dispatch may access the narrowly shared Drive folder.
+    if: (github.event_name == 'schedule' && github.event.schedule == '37 15 * * *') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.drive.outputs.changed }}
+      commit: ${{ steps.drive.outputs.commit }}
+      configured: ${{ steps.drive.outputs.configured }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install read-only Google and quality dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Collect and encrypt new Google Docs (never upload plaintext)
+        id: drive
+        shell: bash
+        env:
+          ENGLISH_DRIVE_SA_JSON: ${{ secrets.ENGLISH_DRIVE_SA_JSON }}
+          ENGLISH_DRIVE_FOLDER_ID: ${{ secrets.ENGLISH_DRIVE_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          echo 'changed=false' >> "$GITHUB_OUTPUT"
+          echo 'configured=false' >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ -z "$ENGLISH_DRIVE_SA_JSON" || -z "$ENGLISH_DRIVE_FOLDER_ID" ]]; then
+            echo '::warning::ENGLISH_DRIVE_SA_JSON or ENGLISH_DRIVE_FOLDER_ID not configured; Drive sync is disabled.'
+            exit 0
+          fi
+          echo 'configured=true' >> "$GITHUB_OUTPUT"
+          python scripts/sync_drive.py --folder-id "$ENGLISH_DRIVE_FOLDER_ID" --report "$RUNNER_TEMP/drive_sync_metadata.json"
+          # Agent-S must block before the encrypted record is committed.
+          python scripts/agent_guard.py --report "$RUNNER_TEMP/agent_s_precommit.json"
+          python tests/test_pipeline.py
+          python tests/test_append.py
+          python tests/test_drive_sync.py
+          if [[ -n "$(git status --porcelain -- data/additions.json data/records)" ]]; then
+            git config user.name "English Learning Agent-S"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- data/additions.json data/records
+            git commit -m 'data: append sealed English learning records [Agent-S checked]'
+            git push origin HEAD:main
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+            echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo 'DRIVE_SYNC_PUBLISHED: sealed records only'
+          else
+            echo 'DRIVE_SYNC_NO_NEW_DOCS'
+          fi
+  check:
+    needs: sync
+    if: always() && (needs.sync.result == 'success' || needs.sync.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.commit || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -29,10 +95,11 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Agent-S quality, privacy, and source gates
         run: python scripts/agent_guard.py --report guardian_report.json
-      - name: Unit and regression checks
-        run: python tests/test_pipeline.py
-      - name: Incremental append regression test
-        run: python tests/test_append.py
+      - name: Baseline and incremental regression checks
+        run: |
+          python tests/test_pipeline.py
+          python tests/test_append.py
+          python tests/test_drive_sync.py
       - name: Store metadata-only validation report
         if: always()
         uses: actions/upload-artifact@v4
@@ -40,13 +107,17 @@ jobs:
           name: agent-s-validation
           path: guardian_report.json
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 7
   package:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
+    if: always() && needs.check.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || needs.sync.outputs.changed == 'true')
+    needs: [sync, check]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.commit || github.sha }}
       - name: Build least-privilege static site
         shell: bash
         run: |
@@ -58,15 +129,18 @@ jobs:
           if [[ -d data/records ]]; then
             find data/records -maxdepth 1 -type f -name '*.enc.json' -exec cp -- {} site/data/records/ ';'
           fi
-          echo 'Staged public site with only front-end and encrypted data.'
+          echo 'Staged frontend and sealed data only.'
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, package]
+    if: always() && needs.package.result == 'success' && github.ref == 'refs/heads/main'
+    needs: [sync, check, package]
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -18,10 +18,10 @@ from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {'index.html','README.md','assets/app.css','assets/app.js',
-    'data/lessons.enc.json','data/additions.json','keys/reader_public.pem','scripts/build_encrypted.py','scripts/add_lesson.py',
-    'scripts/agent_guard.py','tests/test_pipeline.py','tests/test_browser_smoke.py','tests/test_append.py',
+    'data/lessons.enc.json','data/additions.json','data/baseline_docs.sha256.json','keys/reader_public.pem','scripts/build_encrypted.py','scripts/add_lesson.py',
+    'scripts/agent_guard.py','scripts/sync_drive.py','scripts/lesson_from_docs.py','tests/test_pipeline.py','tests/test_browser_smoke.py','tests/test_append.py','tests/test_drive_sync.py',
     '.github/workflows/validate.yml','.nojekyll','.gitignore',
-    'requirements.txt','docs/OPERATIONS.md','docs/DECISIONS.md'}
+    'requirements.txt','docs/OPERATIONS.md','docs/DECISIONS.md','docs/GOOGLE_DRIVE_SYNC.md'}
 UNSAFE_NAMES = re.compile(r'(?:private.*key|secret|token|\.env|source[_ -]?exports?|unencrypt|google.*export)',re.I)
 PRIVATE_MARKER = re.compile(rb'(?m)^\s*-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
 
@@ -85,6 +85,15 @@ class Guard:
         except (OSError,KeyError,ValueError,TypeError):records_ok=False;listed=[]
         self.check('S09_INCREMENTAL',bool(records_ok),f'Incremental manifest and sealed records reconciled: {len(listed)} appended')
         try:
+            ledger=json.loads((ROOT/'data/baseline_docs.sha256.json').read_text('utf8'))
+            hashes=ledger.get('hashes',[])
+            baseline_ok=(set(ledger)=={'schema','hashes'} and ledger['schema']==1 and isinstance(hashes,list)
+                         and len(hashes)==16 and len(set(hashes))==16
+                         and hashes==sorted(hashes)
+                         and all(isinstance(h,str) and re.fullmatch(r'[0-9a-f]{64}',h) for h in hashes))
+        except (OSError,ValueError,TypeError): baseline_ok=False
+        self.check('S11_BASELINE',baseline_ok,'16 baseline Docs are tracked by SHA-256 identity only')
+        try:
             page=(ROOT/'index.html').read_text('utf-8'); js=(ROOT/'assets/app.js').read_text('utf-8')
             parser=Scanner();parser.feed(page)
             ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus','updateStatus'}
@@ -98,8 +107,16 @@ class Guard:
             self.check('S05_UI',False,'UI parse error')
             self.check('S06_JS_PARSE',False,'JS static check unavailable')
         wf=(ROOT/'.github/workflows/validate.yml').read_text('utf-8')
-        checks_ci=['scripts/agent_guard.py','needs: check','needs: [check, package]','deploy-pages@v4','upload-pages-artifact@v3','path: site','schedule:','if: github.event_name','test_append.py']
+        checks_ci=['scripts/agent_guard.py','needs: [sync, check]','needs: [sync, check, package]','deploy-pages@v4','upload-pages-artifact@v3','path: site','schedule:','needs.sync.outputs.changed','test_append.py']
         self.check('S07_CI',all(x in wf for x in checks_ci), 'Push/schedule checks, isolated package job, deploy gated on checks and packaging')
+        sync_markers=['scripts/sync_drive.py','ENGLISH_DRIVE_SA_JSON','ENGLISH_DRIVE_FOLDER_ID',
+                      'contents: write','python tests/test_drive_sync.py','needs: sync',
+                      'needs.sync.outputs.changed', 'git push origin HEAD:main', '37 15 * * *']
+        self.check('S12_DRIVE_AUTOMATION',all(x in wf for x in sync_markers) and
+                   'pull_request_target:' not in wf and
+                   (ROOT/'scripts/lesson_from_docs.py').is_file() and
+                   (ROOT/'scripts/sync_drive.py').is_file(),
+                   'Only default-branch scheduled/dispatch read may use Google secrets; no-plaintext pipeline')
         self.check('S10_PAGES_SCOPE', 'path: .' not in wf and 'site/assets' in wf and 'site/data' in wf and 'site/data/records' in wf and 'site/' in wf and all(f'cp {x}' in wf for x in ['index.html .nojekyll site/','assets/app.css assets/app.js site/assets/','data/lessons.enc.json data/additions.json site/data/']), 'GitHub Pages serves minimal static assets and sealed data only')
         if args.private_key:
             try:
