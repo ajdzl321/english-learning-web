@@ -98,7 +98,9 @@ class Guard:
             self.check('S05_UI',False,'UI parse error')
             self.check('S06_JS_PARSE',False,'JS static check unavailable')
         wf=(ROOT/'.github/workflows/validate.yml').read_text('utf-8')
-        self.check('S07_CI',all(x in wf for x in ['scripts/agent_guard.py','needs: check','deploy-pages@v4','schedule:','if: github.event_name','test_append.py']), 'Push and scheduled guard, deploy requires prior passing checks')
+        checks_ci=['scripts/agent_guard.py','needs: check','needs: [check, package]','deploy-pages@v4','upload-pages-artifact@v3','path: site','schedule:','if: github.event_name','test_append.py']
+        self.check('S07_CI',all(x in wf for x in checks_ci), 'Push/schedule checks, isolated package job, deploy gated on checks and packaging')
+        self.check('S10_PAGES_SCOPE', 'path: .' not in wf and 'site/assets' in wf and 'site/data' in wf and 'site/data/records' in wf and 'site/' in wf and all(f'cp {x}' in wf for x in ['index.html .nojekyll site/','assets/app.css assets/app.js site/assets/','data/lessons.enc.json data/additions.json site/data/']), 'GitHub Pages serves minimal static assets and sealed data only')
         if args.private_key:
             try:
                 import gzip

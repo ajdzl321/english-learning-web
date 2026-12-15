@@ -13,3 +13,8 @@
 ## Incremental new lesson (preferred)
 
 Use `python scripts/add_lesson.py --source /private/new_lesson.json` and publish only the generated `data/records/<opaque>.enc.json` plus `data/additions.json`. This does not need the private key, only `keys/reader_public.pem`. The `new_lesson.json` schema is the same as one decrypted `lessons[]` entry from the historical dataset; 1 writing + 12 expansion + 4 quiz practice cards and 10 vocabulary entries are required. The publisher can add a new encrypted record without reading previous protected entries. The source JSON must remain private and must not be placed in the repository.
+
+
+### Deployment reliability: three-job barrier
+
+The workflow now runs `check → package → deploy` as separate jobs. `package` copies **only** public UI and encrypted data to `site/`, then uploads it via `upload-pages-artifact@v3`. `deploy` consumes the artifact from a separate job using `deploy-pages@v4`. This prevents the same-job artifact lookup issue observed during the first Pages activation retry and avoids publishing development scripts and documentation under the Pages URL. A failed Agent-S validation stops both later jobs.
