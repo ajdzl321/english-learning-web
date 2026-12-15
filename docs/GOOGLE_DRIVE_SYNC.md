@@ -54,3 +54,30 @@ Relevant vendor documentation:
 - https://developers.google.com/workspace/drive/api/guides/search-files
 - https://developers.google.com/workspace/docs/api/auth
 - https://docs.github.com/en/actions/concepts/security/github_token
+
+
+## Agent-S: safe failure codes (V1.3.1)
+
+Manual workflow dispatch runs Google authorization and Drive sync on `main`.
+The job now prints a **controlled error code**, never raw provider responses,
+JSON credentials, access tokens, Google document IDs, titles or lessons.
+A failed sync blocks all subsequent deployment jobs; the existing site remains intact.
+
+- `CREDENTIAL_JSON_INVALID`: the GitHub secret is not valid whole JSON; re-add the full downloaded JSON text, not its filename.
+- `CREDENTIAL_JSON_NOT_SERVICE_ACCOUNT`: a different OAuth credential type or incomplete key was copied.
+- `CREDENTIAL_KEY_INVALID`: malformed/unusable private key or required service-account fields are invalid; create a fresh service-account JSON key and rotate the secret privately.
+- `GOOGLE_TOKEN_EXCHANGE_FAILED`: the service account could not obtain an OAuth token; examine Cloud account/key status and organization restrictions, not the PEM browser recovery key.
+- `DRIVE_FOLDER_ID_INVALID`: the folder secret is not a raw Drive folder ID.
+- `DRIVE_HTTP_403`: Drive API forbidden; check Drive API enablement, organization policy, and project/service-account access; do not broaden general access.
+- `DRIVE_HTTP_404`: invalid/unavailable Drive endpoint or source configuration; verify the folder ID.
+- `DRIVE_HTTP_400` / `DRIVE_HTTP_401`: malformed query or authentication rejected; contact Agent-S for code-level inspection before editing credentials.
+- `BASELINE_DOCS_NOT_VISIBLE visible_docs=N missing_baseline=M`: the reader did not see all 16 baseline Docs. Share the original **Daily Records** folder directly with the service account as **Viewer**, verify correct folder ID and its 16 original documents. Counts reveal no names or IDs.
+- `DOCS_HTTP_403` / `DOCS_HTTP_404`: metadata listing succeeded, but a newly discovered Doc cannot be opened; check Google Docs API and file permissions.
+- `NEW_DOC_FORMAT_UNSUPPORTED`: a newly discovered Daily Record lacks the required complete 10/12/4 learning structure; do not publish partial data.
+- `LOCAL_ENCRYPTED_LEDGER_INVALID`: existing sealed record bookkeeping is inconsistent; do not edit or delete source data to bypass the guard.
+- `UNCLASSIFIED_FAILURE`: a remaining unclassified error; stop and investigate the latest error path without printing provider exceptions.
+
+After the code patch, **run the workflow again manually**. A simple git push runs
+only local CI and does not use Google secrets, by design. The first coded failure
+pinpoints the next correction. Never paste the JSON key into an issue, screenshot,
+GitHub discussion, chat, or a log.

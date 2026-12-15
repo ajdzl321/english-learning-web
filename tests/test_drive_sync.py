@@ -7,7 +7,8 @@ import tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from sync_drive import sync,opaque_path,digest_id,read_state
+from sync_drive import sync,opaque_path,digest_id,read_state,SyncDiagnosticError,GoogleReader
+import importlib.util
 from lesson_from_docs import convert_doc,lines_from_doc_json
 
 def make_lines(date='2026-12-16'):
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix='elw-drive-failure-') as temp:
     snapshot=(root/'data/additions.json').read_bytes()
     for invalid in [FakeReader(existing_ids,new,corrupt=True),FakeReader(existing_ids,new,missing=True)]:
         try:sync(invalid,'fake_folder_id_123456789012345',root)
-        except ValueError:pass
+        except (ValueError,SyncDiagnosticError):pass
         else:raise AssertionError('Expected fail-closed sync failure')
         assert (root/'data/additions.json').read_bytes()==snapshot
         assert not (root/opaque_path(new)).exists()
@@ -103,3 +104,41 @@ lesson=convert_doc(lines_from_doc_json(make_doc(malicious)),'test_new_doc_123456
 assert '<script>' not in lesson['tabs']['sentences']
 assert '&lt;script&gt;' in lesson['tabs']['sentences']
 print('DRIVE_SYNC_TESTS_PASS: dry-run, append, repeat, malformed, partial-share, escaping')
+
+# Agent-S: safe diagnostics must carry no API body, IDs, tokens or source text.
+with tempfile.TemporaryDirectory(prefix='elw-drive-diagnostic-') as temp:
+    root=Path(temp);prepared(root)
+    ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
+    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in ids)}))
+    try:
+        sync(FakeReader(ids,'new_document_20261216_A0B1C2D3E4F5G6H7',missing=True),
+             'fake_folder_id_123456789012345',root)
+    except SyncDiagnosticError as e:
+        assert e.code=='BASELINE_DOCS_NOT_VISIBLE' and 'missing_baseline=1' in e.details
+        assert 'fake_document' not in e.details
+    else: raise AssertionError('Missing baseline must return coded safe error')
+    if importlib.util.find_spec("google.auth") is not None:
+        class FakeHTTPResponse:
+            status_code=403
+            def raise_for_status(self):
+                from requests.exceptions import HTTPError
+                ex=HTTPError('secret-leaking-provider-body')
+                ex.response=self
+                raise ex
+            def json(self):return {'error':'private'}
+        class FakeSession:
+            def get(self,url,params=None,timeout=None):return FakeHTTPResponse()
+        reader=object.__new__(GoogleReader);reader.session=FakeSession()
+        try:reader.list_docs('fake_folder_id_123456789012345')
+        except SyncDiagnosticError as e:
+            assert e.code=='DRIVE_HTTP_403'
+            assert 'secret' not in str(e).lower()
+        else:raise AssertionError('403 must be categorized without provider message')
+        for credentials in ['not a json','{}', '{"type":"authorized_user"}']:
+            try:GoogleReader(credentials)
+            except SyncDiagnosticError as e:
+                assert e.code in ('CREDENTIAL_JSON_INVALID','CREDENTIAL_JSON_NOT_SERVICE_ACCOUNT')
+            else:raise AssertionError('Invalid credentials should not reach Google')
+    else:
+        print("GOOGLE_AUTH_LOCAL_SKIPPED: dependency tested in GitHub Actions")
+print('DRIVE_SYNC_DIAGNOSTICS_PASS: safe codes and source privacy')

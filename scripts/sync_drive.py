@@ -31,6 +31,17 @@ MAX_FILES=3000
 MAX_PAGES=10
 MAX_LESSON_CHARS=200000
 
+class SyncDiagnosticError(RuntimeError):
+    """Safe, allowlisted operational code; never carries Google API response text."""
+    def __init__(self, code, details=''):
+        if not re.fullmatch(r'[A-Z][A-Z0-9_]{2,70}',code):
+            raise ValueError('Invalid diagnostic code')
+        self.code=code
+        # Only strictly numeric details, never user strings, document metadata or URLs.
+        self.details=details if re.fullmatch(r'(?:[a-z_]+=[0-9]+)(?: [a-z_]+=[0-9]+)*',details) else ''
+        super().__init__(self.code)
+
+
 def digest_id(doc_id):
     if not re.fullmatch(r'[a-zA-Z0-9_-]{20,150}',doc_id):raise ValueError('Invalid document identifier')
     return hashlib.sha256(doc_id.encode('utf-8')).hexdigest()
@@ -46,29 +57,45 @@ class GoogleReader:
         # Deliberately import only during configured sync, not during static CI tests.
         from google.oauth2.service_account import Credentials
         from google.auth.transport.requests import AuthorizedSession
-        data=json.loads(credentials_json)
-        if data.get('type')!='service_account' or not data.get('client_email') or not data.get('private_key'):
-            raise ValueError('Invalid Google service account credentials')
-        creds=Credentials.from_service_account_info(data,scopes=['https://www.googleapis.com/auth/drive.readonly'])
+        try:
+            data=json.loads(credentials_json)
+        except (TypeError,ValueError):
+            raise SyncDiagnosticError('CREDENTIAL_JSON_INVALID') from None
+        if not isinstance(data,dict) or data.get('type')!='service_account' or not data.get('client_email') or not data.get('private_key'):
+            raise SyncDiagnosticError('CREDENTIAL_JSON_NOT_SERVICE_ACCOUNT')
+        try:
+            creds=Credentials.from_service_account_info(data,scopes=['https://www.googleapis.com/auth/drive.readonly'])
+        except (ValueError,TypeError,KeyError):
+            raise SyncDiagnosticError('CREDENTIAL_KEY_INVALID') from None
         self.session=AuthorizedSession(creds)
     def _get(self,url,params=None):
-        from requests.exceptions import RequestException
+        from requests.exceptions import RequestException,HTTPError
+        from google.auth.exceptions import GoogleAuthError
+        stage='DOCS' if url.startswith(GOOGLE_DOCS_API) else 'DRIVE'
         for attempt in range(3):
             try:
                 r=self.session.get(url,params=params,timeout=25)
-                if r.status_code in (429,500,502,503,504) and attempt<2:continue
+                if r.status_code in (429,500,502,503,504) and attempt<2:
+                    continue
                 r.raise_for_status()
                 obj=r.json()
-                if not isinstance(obj,dict):raise ValueError('Unexpected Google API response')
+                if not isinstance(obj,dict):
+                    raise SyncDiagnosticError(stage+'_RESPONSE_INVALID')
                 return obj
+            except GoogleAuthError:
+                # Never log token exchanges or the provider's error response.
+                raise SyncDiagnosticError('GOOGLE_TOKEN_EXCHANGE_FAILED') from None
+            except HTTPError as exc:
+                status=exc.response.status_code if exc.response is not None else 0
+                # Status only; response URL, provider message and IDs stay private.
+                code=status if status in (400,401,403,404,429,500,502,503,504) else 'OTHER'
+                raise SyncDiagnosticError(stage+'_HTTP_'+str(code)) from None
             except RequestException:
-                if attempt==2: raise RuntimeError('Google API request failed; no data committed') from None
-                # Reattempt only transient HTTP/network failures, never auth failure.
-                if 'r' in locals() and r.status_code in (400,401,403,404):
-                    raise RuntimeError('Google API permission or configuration failure') from None
-        raise RuntimeError('Google API unavailable')
+                if attempt==2:
+                    raise SyncDiagnosticError(stage+'_NETWORK_FAILURE') from None
+        raise SyncDiagnosticError(stage+'_UNAVAILABLE')
     def list_docs(self,folder_id):
-        if not re.fullmatch(r'[a-zA-Z0-9_-]{15,150}',folder_id):raise ValueError('Invalid Drive folder identifier')
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{15,150}',folder_id):raise SyncDiagnosticError('DRIVE_FOLDER_ID_INVALID')
         all_docs=[];token=None;tokens=set()
         for _ in range(MAX_PAGES):
             params={'q':f"'{folder_id}' in parents and trashed = false and mimeType = '{DOC_MIME}'",
@@ -101,7 +128,10 @@ def read_state(root):
 
 def sync(reader:Reader,folder_id:str,root=ROOT,dry_run=False):
     root=Path(root)
-    baseline,man=read_state(root)
+    try:
+        baseline,man=read_state(root)
+    except (OSError,ValueError,KeyError,TypeError):
+        raise SyncDiagnosticError('LOCAL_ENCRYPTED_LEDGER_INVALID') from None
     docs=reader.list_docs(folder_id)
     if not isinstance(docs,list):raise ValueError('Invalid Drive listing')
     docs=[d for d in docs if TITLE.match(str(d.get('name',''))) and d.get('mimeType',DOC_MIME)==DOC_MIME]
@@ -111,8 +141,10 @@ def sync(reader:Reader,folder_id:str,root=ROOT,dry_run=False):
         ids.append(digest_id(d.get('id','')))
     if len(set(ids))!=len(ids):raise ValueError('Duplicate Google Docs in folder listing')
     # Fail closed if the shared folder is partial or the service account sees only some of the 16 base docs.
-    if not set(baseline['hashes']).issubset(set(ids)):
-        raise ValueError('Some baseline Docs are missing; check folder sharing/Google API pagination')
+    missing=set(baseline['hashes'])-set(ids)
+    if missing:
+        raise SyncDiagnosticError('BASELINE_DOCS_NOT_VISIBLE',
+                                  f'visible_docs={len(docs)} missing_baseline={len(missing)}')
     existing=set(man['records']);todo=[]
     for doc in docs:
         if digest_id(doc['id']) in baseline['hashes']:continue
@@ -127,7 +159,10 @@ def sync(reader:Reader,folder_id:str,root=ROOT,dry_run=False):
         document=reader.get_doc(d['id'])
         text=lines_from_doc_json(document)
         if not text or sum(len(x) for x in text)>MAX_LESSON_CHARS:raise ValueError('Empty or oversized Google Doc')
-        lesson=convert_doc(text,d['id'],d['name'])
+        try:
+            lesson=convert_doc(text,d['id'],d['name'])
+        except (ValueError,KeyError,TypeError,IndexError):
+            raise SyncDiagnosticError('NEW_DOC_FORMAT_UNSUPPORTED') from None
         lessons.append(lesson)
     if dry_run:return {'result':'DRY_RUN','source_docs':len(docs),'new_records':len(lessons),'existing_records':len(existing)}
     if not lessons:return {'result':'NO_CHANGES','source_docs':len(docs),'new_records':0,'existing_records':len(existing)}
@@ -169,8 +204,12 @@ def main():
         result=sync(GoogleReader(creds),args.folder_id,args.root,args.dry_run)
         if args.report: Path(args.report).write_text(json.dumps(result,sort_keys=True)+'\n','utf-8')
         print('DRIVE_SYNC',json.dumps(result,sort_keys=True))
+    except SyncDiagnosticError as exc:
+        # Only known allowlisted codes and numeric counts go to public Actions logs.
+        print(f'DRIVE_SYNC_BLOCKED code={exc.code}'+(f' {exc.details}' if exc.details else ''))
+        raise SystemExit(2) from None
     except Exception:
-        print('DRIVE_SYNC_BLOCKED: authentication, source format, or integrity check failed; no plaintext logged')
+        print('DRIVE_SYNC_BLOCKED code=UNCLASSIFIED_FAILURE; no source data logged')
         raise SystemExit(2) from None
 
 if __name__=='__main__':main()
