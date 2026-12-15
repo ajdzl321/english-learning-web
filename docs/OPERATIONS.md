@@ -9,3 +9,7 @@
 7. Do **not** commit plaintext HTML, JSON exports, source docs, or a private PEM. Public code/URL is accessible by anyone but only someone with the private key can decrypt data. GitHub Pages is not authentication.
 8. On failure, review the Action's Agent-S validation artifact (`guardian_report.json`, metadata only), fix the targeted failure and push. To roll back, revert the latest repository commit and redeploy.
 9. Direct Google Drive API-to-GitHub automated sync needs user authorization and credentials; it is intentionally **not** enabled. This prevents secret exposure or an unreviewed public publishing path.
+
+## Incremental new lesson (preferred)
+
+Use `python scripts/add_lesson.py --source /private/new_lesson.json` and publish only the generated `data/records/<opaque>.enc.json` plus `data/additions.json`. This does not need the private key, only `keys/reader_public.pem`. The `new_lesson.json` schema is the same as one decrypted `lessons[]` entry from the historical dataset; 1 writing + 12 expansion + 4 quiz practice cards and 10 vocabulary entries are required. The publisher can add a new encrypted record without reading previous protected entries. The source JSON must remain private and must not be placed in the repository.

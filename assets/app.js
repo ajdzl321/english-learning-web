@@ -25,8 +25,32 @@
     if(result.schema!==1||!Array.isArray(result.lessons)||!result.lessons.every(x=>x.id&&x.date&&x.tabs))throw Error('학습 데이터 검증 실패');
     return result;
   }
+  // Incremental encrypted additions avoid ever needing the private recovery key
+  // during a future publication. The public manifest contains opaque paths only.
+  async function decryptCollection(initial,key){
+    const base=await decryptDataset(initial,key);
+    const response=await fetch(`data/additions.json?v=${Date.now()}`,{cache:'no-store'});
+    if(!response.ok)throw Error('추가 학습 목록을 읽지 못했습니다. ('+response.status+')');
+    const manifest=await response.json();
+    const paths=manifest.records;
+    if(manifest.format!=='ELW1-additions'||manifest.schema!==1||!Array.isArray(paths)||paths.length>2000||new Set(paths).size!==paths.length||!paths.every(p=>typeof p==='string'&&/^data\/records\/[a-f0-9]{32}\.enc\.json$/.test(p)))throw Error('학습 목록 검증 실패');
+    const all=base.lessons.slice(),ids=new Set(all.map(l=>l.id));
+    // Always validate every encrypted record before making any data visible.
+    for(const path of paths){
+      const res=await fetch(path+`?v=${Date.now()}`,{cache:'no-store'});
+      if(!res.ok)throw Error('추가 학습 데이터 요청 실패 ('+res.status+')');
+      const one=await decryptDataset(await res.json(),key);
+      if(one.lessons.length!==1||one.counts.lessons!==1||one.counts.expressions!==10||one.counts.expansion!==12||one.counts.quiz!==4||one.counts.writing!==1)throw Error('추가 학습 데이터 수량 오류');
+      const lesson=one.lessons[0];
+      if(ids.has(lesson.id))throw Error('동일 학습 ID 중복');
+      ids.add(lesson.id);all.push(lesson);
+    }
+    all.sort((a,b)=>(a.date===b.date?b.id.localeCompare(a.id):b.date.localeCompare(a.date)));
+    const countCards=t=>all.reduce((n,l)=>n+l.cards.filter(c=>c.type===t).length,0);
+    return {lessons:all,counts:{lessons:all.length,expressions:base.counts.expressions+paths.length*10,expansion:countCards('expansion'),quiz:countCards('quiz'),writing:countCards('writing')}};
+  }
   async function unlockWith(key,persist){
-    const data=await decryptDataset(pack,key);currentKey=key;lessons=data.lessons;
+    const data=await decryptCollection(pack,key);currentKey=key;lessons=data.lessons;
     if(persist){const ok=await dbWrite(key);if(!ok)safeStatus('현재 브라우저에서는 키 저장이 제한되어 있어 새로고침 후 다시 불러와야 할 수 있습니다.');}
     $('locked').hidden=true;$('content').hidden=false;$('stats').hidden=false;
     $('s-lessons').textContent=data.counts.lessons;$('s-vocab').textContent=data.counts.expressions;$('s-exp').textContent=data.counts.expansion;$('s-quiz').textContent=data.counts.quiz;
@@ -35,10 +59,28 @@
     selectedId=lessons.some(x=>x.id===selectedId)?selectedId:lessons[0]?.id||'';updateDates();render();
   }
   async function refresh(){
-    $('refresh').disabled=true;
-    try{pack=await getPack();if(!currentKey)currentKey=await dbRead();if(currentKey){try{await unlockWith(currentKey,false)}catch(err){currentKey=null;$('content').hidden=true;$('stats').hidden=true;$('locked').hidden=false;safeStatus('암호화 기록이 준비되었습니다. 저장된 키로 열 수 없습니다. 키 파일을 다시 선택하세요.');}}
-    else safeStatus('암호화 기록이 준비되었습니다. 개인 키 파일을 선택하세요.');}
-    catch(e){safeStatus(e.message);if(lessons.length)alert('새 데이터를 불러오지 못했습니다. 기존 복습 데이터는 유지됩니다.');}
+    $('refresh').disabled=true;$('updateStatus').textContent='';
+    try{
+      const incoming=await getPack();pack=incoming;
+      if(!currentKey)currentKey=await dbRead();
+      if(currentKey){
+        try{
+          await unlockWith(currentKey,false);
+          $('updateStatus').textContent='최신 기록 확인 완료';
+        }catch(err){
+          if(lessons.length){
+            $('updateStatus').textContent='최신 기록 동기화 실패 · 이전 기록을 유지합니다. ('+String(err.message||'오류')+')';
+          }else{
+            currentKey=null;$('content').hidden=true;$('stats').hidden=true;$('locked').hidden=false;
+            safeStatus('학습 데이터를 열 수 없습니다. 복호화 키와 데이터 상태를 확인하세요.');
+          }
+        }
+      }else safeStatus('암호화 기록이 준비되었습니다. 개인 키 파일을 선택하세요.');
+    }catch(e){
+      if(lessons.length){
+        $('updateStatus').textContent='최신 기록 확인 실패 · 이전 기록을 유지합니다. ('+String(e.message||'오류')+')';
+      }else safeStatus(String(e.message||'데이터 요청 실패'));
+    }
     finally{$('refresh').disabled=false;}
   }
   const selected=()=>lessons.find(x=>x.id===selectedId);

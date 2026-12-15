@@ -12,6 +12,7 @@ Private key and screenshots must remain outside public Git.
 """
 import argparse
 import base64
+import copy
 import gzip
 import json
 import re
@@ -37,6 +38,11 @@ def run(private_key,screenshots=None):
     # Fake WebCrypto only for the UI test, so UI uses real, unchanged application JS.
     zipped=gzip.compress(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode('utf8'))
     gz64=base64.b64encode(zipped).decode()
+    extra=copy.deepcopy(data['lessons'][0]);old=extra['id'];extra['id']='synthetic-increment-001';extra['date']='2027-01-01';extra['title']='Synthetic append test'
+    for card in extra['cards']:
+        card['id']=card['id'].replace(old,extra['id'],1)
+    second={'schema':1,'lessons':[extra],'counts':{'lessons':1,'expressions':10,'expansion':12,'quiz':4,'writing':1}}
+    extra64=base64.b64encode(gzip.compress(json.dumps(second,ensure_ascii=False,separators=(',',':')).encode('utf8'))).decode()
     with sync_playwright() as pl:
         browser=pl.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
         context=browser.new_context(viewport={'width':390,'height':844},device_scale_factor=2,is_mobile=True,has_touch=True)
@@ -49,15 +55,22 @@ def run(private_key,screenshots=None):
         template=template.replace('<script defer src="assets/app.js"></script>','')
         page.set_content(template)
         page.add_style_tag(content=(ROOT/'assets/app.css').read_text('utf-8'))
-        page.evaluate('''(b64) => {
-           const zipped=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
-           const envelope={format:'ELW1',wrappedKey:'YQ==',iv:'AQIDBAUGBwgJCgsM',ciphertext:'YQ=='};
-           window.fetch=async () => ({ok:true,json:async()=>envelope});
+        page.evaluate('''({base,additional}) => {
+           const zipped=Uint8Array.from(atob(base),c=>c.charCodeAt(0));
+           const extraZipped=Uint8Array.from(atob(additional),c=>c.charCodeAt(0));
+           const root={format:'ELW1',wrappedKey:'YQ==',iv:'AQIDBAUGBwgJCgsM',ciphertext:'QQ=='};
+           const extra={...root,ciphertext:'Qg=='};
+           window.__incrementalMode=false;
+           window.fetch=async (url) => {
+             const path=String(url);
+             if(path.includes('data/additions.json'))return {ok:true,json:async()=>({format:'ELW1-additions',schema:1,records:window.__incrementalMode?['data/records/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.enc.json']:[]})};
+             return {ok:true,json:async()=>path.includes('data/records/')?extra:root};
+           };
            Object.defineProperty(window,'crypto',{configurable:true,value:{subtle:{
               importKey: async ()=>({type:'non-exportable-test-key'}),
-              decrypt: async (algorithm)=>algorithm.name==='RSA-OAEP'?new Uint8Array(32).buffer:zipped.buffer
+              decrypt: async (algorithm,key,buffer)=>algorithm.name==='RSA-OAEP'?new Uint8Array(32).buffer:(new Uint8Array(buffer)[0]===66?extraZipped.buffer:zipped.buffer)
            }}});
-        }''',gz64)
+        }''',{'base':gz64,'additional':extra64})
         assert page.locator('#locked').is_visible()
         assert not page.locator('#content').is_visible()
         page.add_script_tag(content=(ROOT/'assets/app.js').read_text('utf-8'))
@@ -95,16 +108,23 @@ def run(private_key,screenshots=None):
         assert page.locator('#practiceCard').is_visible(),'Wrong-answer pool not saved'
         page.locator('#showAnswer').click()
         page.locator('#markRight').click()
+        # Simulate a new encrypted record appearing on GitHub and refreshing.
+        page.evaluate('window.__incrementalMode=true')
         page.locator('#refresh').click()
         page.wait_for_timeout(100)
-        assert page.locator('#s-lessons').inner_text()=='16'
+        assert page.locator('#s-lessons').inner_text()=='17'
+        assert page.locator('#s-vocab').inner_text()=='170'
+        assert page.locator('#s-exp').inner_text()=='204'
+        assert page.locator('#s-quiz').inner_text()=='65'
+        assert page.locator('.lesson-btn').count()==17
+        assert '2027-01-01' in page.locator('#lastDate').inner_text()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'),'Mobile horizontal overflow'
         if screenshots:
             Path(screenshots).mkdir(parents=True,exist_ok=True)
             page.screenshot(path=str(Path(screenshots)/'mobile_unlocked.png'),full_page=True)
         assert not errors,errors
         browser.close()
-        print('MOBILE_UI_MOCK_SMOKE_PASS: 16 lessons, 160 expressions, 192 expansions, 61 quizzes; search, date, tabs, practice, refresh, responsive')
+        print('MOBILE_UI_MOCK_SMOKE_PASS: 16→17 lessons after encrypted append, 160→170 expressions, 192→204 expansions, 61→65 quizzes; search, date, tabs, practice, refresh, responsive')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--private-key',required=True);p.add_argument('--screenshots');a=p.parse_args();run(a.private_key,a.screenshots)

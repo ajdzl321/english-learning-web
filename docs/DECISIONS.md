@@ -8,3 +8,4 @@
 - **Out of scope (deferred):** direct Google Drive OAuth token connection; automated server-side private source sync; multi-user login; cross-device quiz sync; stock/real estate research integration.
 - **Deployment precondition:** in Settings > Pages choose **GitHub Actions**. Pages creation/administration is a one-time user action. Until configured, guard can pass while deploy fails with a Pages configuration error.
 - **No assertion of autonomous monitoring outside GitHub Actions:** schedules are best-effort and should be verified from the Actions run history.
+- **Incremental publishing (required):** per-lesson AES/RSA envelopes referenced only by opaque paths in `data/additions.json` avoid re-encrypting the historical archive for every new lesson; no decryption key required to append. Agent-S rejects missing/orphan/duplicate files.

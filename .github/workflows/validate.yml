@@ -31,6 +31,8 @@ jobs:
         run: python scripts/agent_guard.py --report guardian_report.json
       - name: Unit and regression checks
         run: python tests/test_pipeline.py
+      - name: Incremental append regression test
+        run: python tests/test_append.py
       - name: Store metadata-only validation report
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,7 +53,7 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Upload static encrypted site
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: .
       - name: Deploy GitHub Pages

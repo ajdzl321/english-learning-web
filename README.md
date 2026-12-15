@@ -5,16 +5,25 @@ A refreshable, mobile-friendly **encrypted** English learning dashboard. The pub
 ## Publish
 
 1. GitHub repository **Settings → Pages → Build and deployment**.
-2. Select **Deploy from a branch**, **main**, **/(root)**, then Save.
+2. Select **GitHub Actions** as publishing source, then Save. The `Agent-S guard and deploy` workflow gates publishing on its validation job.
 3. Once GitHub publishes it, visit `https://ajdzl321.github.io/english-learning-web/`.
 4. Select your separately supplied recovery `.pem` private key once in the browser. The app attempts to remember a **non-exportable CryptoKey** in IndexedDB on that browser. On another device or after clearing browser storage, reimport the `.pem` file.
 5. Refresh the browser to fetch the latest encrypted lessons from the **same** URL.
 
 ### Updating lessons
 
-1. Export the latest English cumulative Google Drive dashboard to a trusted local HTML file. **Do not commit the HTML** (it contains private content).
+1. For a normal new lesson, prepare a **private single-lesson JSON** using the `id/date/title/doc/tabs/cards` fields. Do not commit the JSON; new lessons are sealed individually without decrypting the old archive. To replace the initial historical archive, use the legacy full-dashboard process below.
 2. With Python 3, `pip install beautifulsoup4 bleach cryptography`.
-3. Run:
+3. To **append** one lesson (preferred), run:
+
+```bash
+python scripts/add_lesson.py --source /secure/path/new_lesson.json --public-key keys/reader_public.pem
+python scripts/agent_guard.py --private-key /secure/path/recovery_private_key.pem
+```
+
+Commit only `data/additions.json` and the newly created `data/records/<opaque-id>.enc.json`. GitHub Actions checks both before deployment.
+
+For a full historical rebuild, instead run:
 
 ```bash
 python scripts/build_encrypted.py \
@@ -23,9 +32,9 @@ python scripts/build_encrypted.py \
   --output data/lessons.enc.json
 ```
 
-4. Commit **only** the resulting `data/lessons.enc.json` file to `main`. Pages will republish after the push. You may use the connected GitHub app to upload this file instead of local Git.
+4. Commit **only** the resulting `data/lessons.enc.json` file for a historical rebuild; ordinary new lessons should use incremental sealed records. The public index lists opaque file paths, never titles or source text.
 
-The public key supports unlimited future encryptions. The RSA **private** recovery key never needs to be re-shared with the data publisher. This allows the English lesson workflow to update the ciphertext without learning your decryption key. Do **not** place unencrypted Google Docs/HTML in the public repository or Actions logs.
+The public key supports unlimited future encryptions. New per-lesson sealed records can be appended with no access to the old plaintext or to the RSA private key. The RSA **private** recovery key never needs to be sent to GitHub or future lesson publishers. Do **not** place unencrypted Google Docs/HTML in the public repository or Actions logs.
 
 ## Privacy and limitations
 
@@ -39,3 +48,7 @@ The public key supports unlimited future encryptions. The RSA **private** recove
 ## Verification
 
 Run `python tests/test_pipeline.py` locally. CI checks that the public repository includes an encrypted lesson dataset, that the schema is valid, and that the private PEM key or plaintext source isn't being committed.
+
+## Release supervision
+
+`Agent-S` is a deterministic release supervisor that checks scope, privacy, key fingerprints, encrypted dataset envelopes, incremental manifest referential integrity, JavaScript syntax, and UI control contracts. It executes on every push and (best effort) daily via GitHub Actions. A failed check blocks the deploy job. Local verification with `--private-key` also decrypts and reconciles lesson/quiz counts, and `tests/test_browser_smoke.py` exercises the UI with mocked browser cryptography when real browser navigation is restricted. See `docs/DECISIONS.md`.

@@ -18,8 +18,8 @@ from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {'index.html','README.md','assets/app.css','assets/app.js',
-    'data/lessons.enc.json','keys/reader_public.pem','scripts/build_encrypted.py',
-    'scripts/agent_guard.py','tests/test_pipeline.py','tests/test_browser_smoke.py',
+    'data/lessons.enc.json','data/additions.json','keys/reader_public.pem','scripts/build_encrypted.py','scripts/add_lesson.py',
+    'scripts/agent_guard.py','tests/test_pipeline.py','tests/test_browser_smoke.py','tests/test_append.py',
     '.github/workflows/validate.yml','.nojekyll','.gitignore',
     'requirements.txt','docs/OPERATIONS.md','docs/DECISIONS.md'}
 UNSAFE_NAMES = re.compile(r'(?:private.*key|secret|token|\.env|source[_ -]?exports?|unencrypt|google.*export)',re.I)
@@ -44,7 +44,7 @@ class Guard:
     def execute(self, args):
         paths=[x for x in ROOT.rglob('*') if x.is_file() and '.git' not in x.relative_to(ROOT).parts and '__pycache__' not in x.parts]
         paths=[x for x in paths if not any(part.startswith('.pytest_cache') for part in x.parts)]
-        unexpected=sorted(str(x.relative_to(ROOT)) for x in paths if str(x.relative_to(ROOT)) not in EXPECTED)
+        unexpected=sorted(str(x.relative_to(ROOT)) for x in paths if str(x.relative_to(ROOT)) not in EXPECTED and not re.fullmatch(r'data/records/[a-f0-9]{32}\.enc\.json',str(x.relative_to(ROOT))))
         missing=sorted(EXPECTED-set(str(x.relative_to(ROOT)) for x in paths))
         self.check('S01_SCOPE',not unexpected and not missing,f'Allowlisted files; unexpected={len(unexpected)}, missing={len(missing)}')
         suspect=[]
@@ -72,10 +72,22 @@ class Guard:
             ok=bool(valid) and pub.key_size==3072 and kid==env['keyId']
         except (ValueError,FileNotFoundError,ModuleNotFoundError,AttributeError): ok=False
         self.check('S04_KEY_MATCH',ok,'Public key matches ciphertext key fingerprint; private key absent')
+        # New records must be immutable, encrypted, path-allowlisted and all referenced.
+        try:
+            manifest=json.loads((ROOT/'data/additions.json').read_text('utf-8'))
+            listed=manifest['records']
+            disk=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'data/records').glob('*.enc.json')) if (ROOT/'data/records').exists() else []
+            records_ok=(manifest['format']=='ELW1-additions' and manifest['schema']==1 and set(manifest)=={'format','schema','records'} and isinstance(listed,list) and len(listed)<=2000 and len(set(listed))==len(listed) and sorted(listed)==disk)
+            for item in listed:
+                if not re.fullmatch(r'data/records/[0-9a-f]{32}\.enc\.json',item):records_ok=False;break
+                r=json.loads((ROOT/item).read_text('utf-8'))
+                if r['format']!='ELW1' or r['alg']!=env['alg'] or r['keyId']!=env['keyId'] or len(base64.b64decode(r['iv'],validate=True))!=12 or len(base64.b64decode(r['wrappedKey'],validate=True))!=384 or len(base64.b64decode(r['ciphertext'],validate=True))<=1000 or set(r)!={'format','alg','keyId','iv','wrappedKey','ciphertext'}:records_ok=False;break
+        except (OSError,KeyError,ValueError,TypeError):records_ok=False;listed=[]
+        self.check('S09_INCREMENTAL',bool(records_ok),f'Incremental manifest and sealed records reconciled: {len(listed)} appended')
         try:
             page=(ROOT/'index.html').read_text('utf-8'); js=(ROOT/'assets/app.js').read_text('utf-8')
             parser=Scanner();parser.feed(page)
-            ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus'}
+            ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus','updateStatus'}
             valid_markup=(not parser.errors and not parser.inline_scripts and len(parser.ids)==len(set(parser.ids)) and ids.issubset(parser.ids) and set(parser.links)=={'assets/app.css','assets/app.js'} and all((ROOT/p).is_file() for p in parser.links))
             csp='Content-Security-Policy' in page and "script-src 'self'" in page
             no_external=not re.search(r'\bhttps?://(?!docs\.google\.com)',js)
@@ -86,7 +98,7 @@ class Guard:
             self.check('S05_UI',False,'UI parse error')
             self.check('S06_JS_PARSE',False,'JS static check unavailable')
         wf=(ROOT/'.github/workflows/validate.yml').read_text('utf-8')
-        self.check('S07_CI',all(x in wf for x in ['scripts/agent_guard.py','needs: check','deploy-pages@v4','schedule:','if: github.event_name']), 'Push and scheduled guard, deploy requires prior passing checks')
+        self.check('S07_CI',all(x in wf for x in ['scripts/agent_guard.py','needs: check','deploy-pages@v4','schedule:','if: github.event_name','test_append.py']), 'Push and scheduled guard, deploy requires prior passing checks')
         if args.private_key:
             try:
                 import gzip
@@ -100,8 +112,18 @@ class Guard:
                 lessons=data['lessons'];c=data['counts']
                 expected_counts={'lessons':len(lessons),'expressions':10*len(lessons),'expansion':sum(sum(x['type']=='expansion' for x in l['cards']) for l in lessons),'quiz':sum(sum(x['type']=='quiz' for x in l['cards']) for l in lessons),'writing':sum(sum(x['type']=='writing' for x in l['cards']) for l in lessons)}
                 valid_payload=(data['schema']==1 and c==expected_counts and len(set(x['id'] for x in lessons))==len(lessons) and all(l['date'] and l['title'] and all(v in l['tabs'] for v in ('sentences','vocab','expansion','quiz')) and sum(x['type']=='expansion' for x in l['cards'])==12 for l in lessons))
-                if args.expected_count: valid_payload=valid_payload and len(lessons)==args.expected_count
-                self.check('S08_DECRYPT_AND_COUNTS',valid_payload,f'Decrypt and reconcile lesson counts: lessons={len(lessons)}, expressions={c["expressions"]}, expansion={c["expansion"]}, quiz={c["quiz"]}')
+                all_lessons=list(lessons)
+                if records_ok:
+                    for path in listed:
+                        rec=json.loads((ROOT/path).read_text('utf-8'))
+                        secret=prv.decrypt(base64.b64decode(rec['wrappedKey']),asympadding.OAEP(mgf=asympadding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+                        one=json.loads(gzip.decompress(AESGCM(secret).decrypt(base64.b64decode(rec['iv']),base64.b64decode(rec['ciphertext']),None)))
+                        valid_payload=valid_payload and one['schema']==1 and len(one['lessons'])==1 and one['counts']=={'lessons':1,'expressions':10,'expansion':12,'quiz':4,'writing':1}
+                        all_lessons+=one['lessons']
+                valid_payload=valid_payload and len(set(l['id'] for l in all_lessons))==len(all_lessons)
+                if args.expected_count: valid_payload=valid_payload and len(all_lessons)==args.expected_count
+                total={'lessons':len(all_lessons),'expressions':c['expressions']+len(listed)*10,'expansion':sum(sum(v['type']=='expansion' for v in l['cards']) for l in all_lessons),'quiz':sum(sum(v['type']=='quiz' for v in l['cards']) for l in all_lessons)}
+                self.check('S08_DECRYPT_AND_COUNTS',valid_payload,f'Decrypt and reconcile counts: lessons={total["lessons"]}, expressions={total["expressions"]}, expansion={total["expansion"]}, quiz={total["quiz"]}')
             except Exception as e:
                 self.check('S08_DECRYPT_AND_COUNTS',False,'Decryption/integrity check failed (no private details logged)')
         summary={'agent':'Agent-S Release Supervisor','policy':'goal-first scope control; security and quality gates; halt on failure','date_utc':datetime.now(timezone.utc).isoformat(),'status':'PASS' if all(c['status']=='PASS' for c in self.checks) else 'BLOCKED','checks':self.checks,'private_key_logged':False}
