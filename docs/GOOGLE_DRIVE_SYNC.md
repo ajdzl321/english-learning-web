@@ -81,3 +81,35 @@ After the code patch, **run the workflow again manually**. A simple git push run
 only local CI and does not use Google secrets, by design. The first coded failure
 pinpoints the next correction. Never paste the JSON key into an issue, screenshot,
 GitHub discussion, chat, or a log.
+
+## V1.3.2 development acceptance and V1.4 real-record verification
+
+Development checks (no Google secrets or private reader key): isolated synthetic
+fixtures; first append, second append without changing prior ciphertext; repeat
+scan without refetch or duplicate; bad format, incomplete baseline, missing or
+orphan record fail closed; precommit Git transition guard (S13). Agent-S publishes
+no original source material. The existing scheduled times and strict single-writing
+format remain unchanged.
+
+A successful configured sync republishes its checked main snapshot even when
+the scan reports `NO_CHANGES`; this deliberate idempotent retry lets the next
+nightly sync recover a data commit whose Pages deployment did not finish.
+Quality-only schedules, PRs, failed checks and unconfigured syncs do not deploy.
+The Google service credentials are scoped to the collection step; validation and
+commit are separate. Metadata-only sync and precommit reports are retained for
+seven days.
+
+For V1.4, inspect the next actual scheduled/authorized sync before claiming
+completion:
+1. Confirm one new valid source lesson (17 visible Docs) and `APPENDED` with
+   one encrypted increment. Every precommit Agent-S gate including S13 must pass.
+2. Confirm committed manifest count 1, baseline archive, baseline hashes and
+   public key unchanged; all four jobs (`sync/check/package/deploy`) succeed.
+3. Refresh the fixed Pages URL on the user's trusted device. Confirm 17 total
+   lessons and actual decryption; verify speaking practice and quiz. Never upload
+   the reader private PEM to CI.
+4. Next scheduled repeat: `NO_CHANGES`, unchanged manifest and record bytes,
+   successful idempotent deploy. Then add one genuinely new study record; expect
+   18 source Docs and two sealed additions with the first addition unchanged.
+If any gate fails, stop and inspect safe diagnostics. Do not bypass the guard,
+rebuild the baseline, delete source Docs or relax the parser to force success.

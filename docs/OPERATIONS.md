@@ -8,7 +8,7 @@
 6. New ciphertext triggers `check`, and if successful then `deploy`. The **same URL** is updated. Refresh the page; the browser requests new encrypted data with cache bypass.
 7. Do **not** commit plaintext HTML, JSON exports, source docs, or a private PEM. Public code/URL is accessible by anyone but only someone with the private key can decrypt data. GitHub Pages is not authentication.
 8. On failure, review the Action's Agent-S validation artifact (`guardian_report.json`, metadata only), fix the targeted failure and push. To roll back, revert the latest repository commit and redeploy.
-9. Direct Google Drive API-to-GitHub automated sync needs user authorization and credentials; it is intentionally **not** enabled. This prevents secret exposure or an unreviewed public publishing path.
+9. Direct Google Drive API-to-GitHub automated sync requires the one-time scoped service account and repository secrets described below. Never grant broad account access or use the browser recovery key.
 
 ## Incremental new lesson (preferred)
 
@@ -22,3 +22,12 @@ The workflow now runs `check → package → deploy` as separate jobs. `package`
 ## V1.3 automatic Google Drive collection
 
 See `docs/GOOGLE_DRIVE_SYNC.md` for the required **one-time Google service account setup**, folder-sharing precautions, GitHub secret names, schedules, validation and rollback. Existing V1.2 functions and browser recovery key are unchanged. The service-account JSON is **never** the browser recovery PEM. Without the two required GitHub secrets, daily GitHub checks still run, but Drive collection is explicitly `NOT_CONFIGURED`.
+
+### V1.3.2 recovery and incident checks
+
+A successful configured sync publishes the checked snapshot even if no new
+Doc was found, so a previously committed increment is not stranded after a
+failed Pages deployment. The afternoon quality-only schedule remains read-only.
+Review the metadata-only sync/precommit report and postcommit quality report;
+if any gate fails, keep the previous deployment and fix the underlying cause.
+The source of truth and user private key remain outside GitHub.
