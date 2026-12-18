@@ -41,32 +41,36 @@ def make_doc(lines):
 
 class FakeReader:
     def __init__(self,base_ids,new_id,corrupt=False,missing=False):
-        self.base_ids=base_ids;self.new_id=new_id;self.corrupt=corrupt;self.missing=missing
+        self.base_ids=base_ids;self.new_ids=[new_id] if isinstance(new_id,str) else list(new_id);self.corrupt=corrupt;self.missing=missing
         self.documents_requested=[]
     def list_docs(self,folder):
         assert folder=='fake_folder_id_123456789012345'
         rows=[{'id':k,'name':f'2026-12-15_영어작문_legacy_{i}','mimeType':'application/vnd.google-apps.document'} for i,k in enumerate(self.base_ids)]
         if self.missing:rows.pop()
-        rows.append({'id':self.new_id,'name':'2026-12-16_영어작문_합성테스트','mimeType':'application/vnd.google-apps.document'})
+        rows.extend({'id':k,'name':'2026-12-16_영어작문_합성테스트','mimeType':'application/vnd.google-apps.document'} for k in self.new_ids)
         return rows
     def get_doc(self,id):
         self.documents_requested.append(id)
-        assert id==self.new_id,'Already-known doc fetched unexpectedly'
+        assert id in self.new_ids,'Unexpected doc fetched'
         data=make_lines()
         if self.corrupt:data=[x for x in data if not x.startswith('응용 12')]
         return make_doc(data)
 
 def prepared(root):
-    for path in ['data/baseline_docs.sha256.json','data/additions.json','keys/reader_public.pem']:
-        dest=root/path;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy(ROOT/path,dest)
+    # Never copy the live manifest or real record files. The fixture starts empty
+    # regardless of how many records the production checkout already contains.
+    (root/'data/records').mkdir(parents=True)
+    (root/'data/additions.json').write_text(json.dumps(
+        {'format':'ELW1-additions','schema':1,'records':[]}))
+    (root/'keys').mkdir()
+    shutil.copy(ROOT/'keys/reader_public.pem',root/'keys/reader_public.pem')
+    ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
+    (root/'data/baseline_docs.sha256.json').write_text(json.dumps(
+        {'schema':1,'hashes':sorted(digest_id(x) for x in ids)}))
+    return ids
 
 with tempfile.TemporaryDirectory(prefix='elw-drive-sync-') as temp:
-    root=Path(temp);prepared(root)
-    hashes=json.loads((root/'data/baseline_docs.sha256.json').read_text())['hashes']
-    # Synthetic IDs with exact expected digest values are not available; supply a fake
-    # reader that maps hashed source IDs to the baseline list by copying a synthetic ledger.
-    existing_ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
-    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in existing_ids)}))
+    root=Path(temp);existing_ids=prepared(root)
     new='new_document_20261216_A0B1C2D3E4F5G6H7'
     r=FakeReader(existing_ids,new)
     r1=sync(r,'fake_folder_id_123456789012345',root,True)
@@ -82,34 +86,81 @@ with tempfile.TemporaryDirectory(prefix='elw-drive-sync-') as temp:
     assert r.documents_requested==[new,new],'Repeated sync re-fetched a previous lesson'
     manifest=json.loads((root/'data/additions.json').read_text())
     assert manifest['records']==[opaque_path(new)]
-    # Both the input and output are encrypted; the original sixteen are untouched.
+    # Exercise the exact post-first-append state that failed in the live run.
+    first=(root/opaque_path(new)).read_bytes()
+    baseline=(root/'data/baseline_docs.sha256.json').read_bytes()
+    second='second_document_20261217_A0B1C2D3E4F5G6H7'
+    r4=FakeReader(existing_ids,[new,second])
+    result=sync(r4,'fake_folder_id_123456789012345',root)
+    assert result=={'result':'APPENDED','source_docs':18,'new_records':1,'existing_records':2}
+    assert r4.documents_requested==[second]
+    assert (root/opaque_path(new)).read_bytes()==first
+    assert (root/'data/baseline_docs.sha256.json').read_bytes()==baseline
+    assert read_state(root)[1]['records']==[opaque_path(new),opaque_path(second)]
+    result=sync(r4,'fake_folder_id_123456789012345',root)
+    assert result=={'result':'NO_CHANGES','source_docs':18,'new_records':0,'existing_records':2}
+    assert r4.documents_requested==[second]
+    # Missing and orphan files must remain fatal, not silently repaired.
+    (root/opaque_path(second)).unlink()
+    try: sync(r4,'fake_folder_id_123456789012345',root)
+    except SyncDiagnosticError as e: assert e.code=='LOCAL_ENCRYPTED_LEDGER_INVALID'
+    else: raise AssertionError('Missing sealed file must fail')
+    # The original sixteen are untouched.
     assert not (root/'data/lessons.enc.json').exists()
 
 with tempfile.TemporaryDirectory(prefix='elw-drive-failure-') as temp:
-    root=Path(temp);prepared(root)
-    existing_ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
-    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in existing_ids)}))
+    root=Path(temp);existing_ids=prepared(root)
     new='new_document_20261216_A0B1C2D3E4F5G6H7'
+    # Failures with an existing sealed record must preserve its bytes and manifest.
+    first='already_sealed_20261215_A0B1C2D3E4F5G6H7'
+    assert sync(FakeReader(existing_ids,first),'fake_folder_id_123456789012345',root)['result']=='APPENDED'
     snapshot=(root/'data/additions.json').read_bytes()
-    for invalid in [FakeReader(existing_ids,new,corrupt=True),FakeReader(existing_ids,new,missing=True)]:
+    first_bytes=(root/opaque_path(first)).read_bytes()
+    for invalid,code in [
+        (FakeReader(existing_ids,[first,new],corrupt=True),'NEW_DOC_FORMAT_UNSUPPORTED'),
+        (FakeReader(existing_ids,[first,new],missing=True),'BASELINE_DOCS_NOT_VISIBLE')]:
         try:sync(invalid,'fake_folder_id_123456789012345',root)
-        except (ValueError,SyncDiagnosticError):pass
+        except SyncDiagnosticError as e: assert e.code==code
         else:raise AssertionError('Expected fail-closed sync failure')
         assert (root/'data/additions.json').read_bytes()==snapshot
+        assert (root/opaque_path(first)).read_bytes()==first_bytes
         assert not (root/opaque_path(new)).exists()
+    orphan=root/opaque_path(new)
+    orphan.write_bytes(first_bytes)
+    try:sync(FakeReader(existing_ids,[first,new]),'fake_folder_id_123456789012345',root)
+    except SyncDiagnosticError as e: assert e.code=='LOCAL_ENCRYPTED_LEDGER_INVALID'
+    else:raise AssertionError('Orphan sealed file must fail')
+
+# Model a checkout with an already populated production index and verify the
+# regression fixture still starts empty, without using actual lesson data.
+with tempfile.TemporaryDirectory(prefix='elw-fixture-isolation-') as temp:
+    work=Path(temp)
+    actual_root=ROOT
+    try:
+        simulated=work/'simulated_checkout'
+        prepared(simulated)
+        one='already_sealed_20261215_A0B1C2D3E4F5G6H7'
+        ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
+        assert sync(FakeReader(ids,one),'fake_folder_id_123456789012345',simulated)['result']=='APPENDED'
+        ROOT=simulated
+        isolated=work/'fixture'
+        prepared(isolated)
+        assert read_state(isolated)[1]['records']==[]
+        assert not list((isolated/'data/records').iterdir())
+        assert read_state(simulated)[1]['records']==[opaque_path(one)]
+    finally:
+        ROOT=actual_root
 
 # HTML sanitization: source words are text nodes; never execute source HTML.
 malicious=make_lines();malicious[4]='Original <script>alert(1)</script> text'
 lesson=convert_doc(lines_from_doc_json(make_doc(malicious)),'test_new_doc_12345678901234567890','2026-12-16_영어작문_테스트')
 assert '<script>' not in lesson['tabs']['sentences']
 assert '&lt;script&gt;' in lesson['tabs']['sentences']
-print('DRIVE_SYNC_TESTS_PASS: dry-run, append, repeat, malformed, partial-share, escaping')
+print('DRIVE_SYNC_TESTS_PASS: isolated fixture, dry-run, first/second append, repeat, immutable existing data, missing/orphan ledger, malformed, partial-share, escaping')
 
 # Agent-S: safe diagnostics must carry no API body, IDs, tokens or source text.
 with tempfile.TemporaryDirectory(prefix='elw-drive-diagnostic-') as temp:
-    root=Path(temp);prepared(root)
-    ids=[f'fake_document_base_{i:04d}_A0B1C2D3E4F5G6H7' for i in range(16)]
-    (root/'data/baseline_docs.sha256.json').write_text(json.dumps({'schema':1,'hashes':sorted(digest_id(x) for x in ids)}))
+    root=Path(temp);ids=prepared(root)
     try:
         sync(FakeReader(ids,'new_document_20261216_A0B1C2D3E4F5G6H7',missing=True),
              'fake_folder_id_123456789012345',root)
@@ -117,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix='elw-drive-diagnostic-') as temp:
         assert e.code=='BASELINE_DOCS_NOT_VISIBLE' and 'missing_baseline=1' in e.details
         assert 'fake_document' not in e.details
     else: raise AssertionError('Missing baseline must return coded safe error')
-    if importlib.util.find_spec("google.auth") is not None:
+    if importlib.util.find_spec('google') is not None and importlib.util.find_spec('google.auth') is not None:
         class FakeHTTPResponse:
             status_code=403
             def raise_for_status(self):

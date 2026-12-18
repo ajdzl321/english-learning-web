@@ -58,3 +58,16 @@ Run `python tests/test_pipeline.py` locally. CI checks that the public repositor
 New `#영어기록` lessons saved as native Google Docs in the designated folder can be collected by the nightly **Agent-S** GitHub Action. The workflow reads only the shared folder using a dedicated read-only Google service account, converts fully structured lessons, encrypts each new lesson with the existing RSA **public** key, verifies the unchanged baseline and new additions, and publishes the encrypted changes. The old 16 lessons and existing browser private-key workflow are unchanged. With missing credentials, sync explicitly reports `NOT_CONFIGURED` and does not claim automation success.
 
 Set up is in [`docs/GOOGLE_DRIVE_SYNC.md`](docs/GOOGLE_DRIVE_SYNC.md). Never commit any Google credentials or original learning text.
+
+## V1.3.2 · Agent-S first-live-append hardening (V1.4 validation)
+
+The first real append revealed a test fixture that copied a populated production
+manifest without its encrypted files. The regression suite now creates synthetic
+manifests and tests two consecutive appends, duplicate prevention, and deliberate
+ledger errors without reading real lesson contents. Agent-S S13 compares the
+pre-sync Git tree with the proposed update to reject mutation of the original
+archive, key, prior sealed records or unrelated files. A configured, successful
+sync with no new Docs also republishes the checked encrypted snapshot to recover
+a previous incomplete Pages deployment. Schedules and the source format are
+unchanged; a green synthetic CI run is not proof of live Drive/Pages or browser
+decryption. See [the verification checklist](docs/GOOGLE_DRIVE_SYNC.md).

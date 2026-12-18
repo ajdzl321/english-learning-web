@@ -25,8 +25,8 @@ jobs:
     permissions:
       contents: write
     outputs:
-      changed: ${{ steps.drive.outputs.changed }}
-      commit: ${{ steps.drive.outputs.commit }}
+      changed: ${{ steps.publish.outputs.changed }}
+      commit: ${{ steps.publish.outputs.commit }}
       configured: ${{ steps.drive.outputs.configured }}
     steps:
       - uses: actions/checkout@v4
@@ -49,17 +49,27 @@ jobs:
           ENGLISH_DRIVE_FOLDER_ID: ${{ secrets.ENGLISH_DRIVE_FOLDER_ID }}
         run: |
           set -euo pipefail
-          echo 'changed=false' >> "$GITHUB_OUTPUT"
           echo 'configured=false' >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           if [[ -z "$ENGLISH_DRIVE_SA_JSON" || -z "$ENGLISH_DRIVE_FOLDER_ID" ]]; then
             echo '::warning::ENGLISH_DRIVE_SA_JSON or ENGLISH_DRIVE_FOLDER_ID not configured; Drive sync is disabled.'
             exit 0
           fi
           echo 'configured=true' >> "$GITHUB_OUTPUT"
           python scripts/sync_drive.py --folder-id "$ENGLISH_DRIVE_FOLDER_ID" --report "$RUNNER_TEMP/drive_sync_metadata.json"
+      - name: Agent-S validate and commit sealed changes (no Google credentials)
+        id: publish
+        shell: bash
+        env:
+          DRIVE_CONFIGURED: ${{ steps.drive.outputs.configured }}
+        run: |
+          set -euo pipefail
+          echo 'changed=false' >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$DRIVE_CONFIGURED" != 'true' ]]; then
+            exit 0
+          fi
           # Agent-S must block before the encrypted record is committed.
-          python scripts/agent_guard.py --report "$RUNNER_TEMP/agent_s_precommit.json"
+          python scripts/agent_guard.py --append-base HEAD --report "$RUNNER_TEMP/agent_s_precommit.json"
           python tests/test_pipeline.py
           python tests/test_append.py
           python tests/test_drive_sync.py
@@ -75,6 +85,16 @@ jobs:
           else
             echo 'DRIVE_SYNC_NO_NEW_DOCS'
           fi
+      - name: Store metadata-only Drive and precommit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-s-sync-validation
+          path: |
+            ${{ runner.temp }}/drive_sync_metadata.json
+            ${{ runner.temp }}/agent_s_precommit.json
+          if-no-files-found: ignore
+          retention-days: 7
   check:
     needs: sync
     if: always() && (needs.sync.result == 'success' || needs.sync.result == 'skipped')
@@ -109,7 +129,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   package:
-    if: always() && needs.check.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || needs.sync.outputs.changed == 'true')
+    # Republish the checked main snapshot after every configured successful sync,
+    # even NO_CHANGES, to recover a previous commit whose Pages deploy failed.
+    # Quality-only schedules/PRs/unconfigured syncs do not deploy.
+    if: always() && needs.check.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (needs.sync.result == 'success' && needs.sync.outputs.configured == 'true'))
     needs: [sync, check]
     runs-on: ubuntu-latest
     permissions:

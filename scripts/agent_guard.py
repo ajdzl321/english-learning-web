@@ -37,6 +37,42 @@ class Scanner(HTMLParser):
         if tag=='link' and a.get('rel')=='stylesheet': self.links.append(a.get('href',''))
         if any(n.lower().startswith('on') for n,v in attrs):self.errors.append('inline event attribute')
 
+def verify_append_transition(root, base):
+    """Read-only check against pre-sync Git tree; never emit paths or contents."""
+    def git(*args):
+        return subprocess.run(['git','-C',str(root),*args],check=True,
+                              capture_output=True,timeout=30).stdout
+    def original(path):
+        return git('show',f'{base}:{path}')
+    record_pattern=r'data/records/[a-f0-9]{32}\.enc\.json'
+    try:
+        old_bytes=original('data/additions.json')
+        new_bytes=(root/'data/additions.json').read_bytes()
+        old,new=json.loads(old_bytes),json.loads(new_bytes)
+        for manifest in (old,new):
+            if (set(manifest)!={'format','schema','records'} or manifest['format']!='ELW1-additions'
+                or manifest['schema']!=1 or not isinstance(manifest['records'],list)
+                or not all(isinstance(p,str) and re.fullmatch(record_pattern,p) for p in manifest['records'])
+                or len(set(manifest['records']))!=len(manifest['records'])):
+                return False
+        before,after=old['records'],new['records']
+        if after[:len(before)]!=before:return False
+        added=after[len(before):]
+        # Old encrypted archive, baseline hashes, public key, and each prior
+        # append must be byte-for-byte unchanged, even if still schema-valid.
+        for path in ['data/lessons.enc.json','data/baseline_docs.sha256.json','keys/reader_public.pem',*before]:
+            if (root/path).is_symlink() or (root/path).read_bytes()!=original(path):return False
+        if not added and new_bytes!=old_bytes:return False
+        # No unrelated worktree changes (tracked or untracked) may join the commit.
+        tracked=git('diff','--no-renames','--name-only','-z',base,'--').split(b'\0')
+        untracked=git('ls-files','--others','--exclude-standard','-z').split(b'\0')
+        changed={p.decode('utf-8') for p in tracked+untracked if p}
+        expected={'data/additions.json',*added} if added else set()
+        if changed!=expected:return False
+        return all((root/p).is_file() and not (root/p).is_symlink() for p in added)
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        return False
+
 class Guard:
     def __init__(self): self.checks=[]
     def check(self, name, ok, description):
@@ -107,17 +143,21 @@ class Guard:
             self.check('S05_UI',False,'UI parse error')
             self.check('S06_JS_PARSE',False,'JS static check unavailable')
         wf=(ROOT/'.github/workflows/validate.yml').read_text('utf-8')
-        checks_ci=['scripts/agent_guard.py','needs: [sync, check]','needs: [sync, check, package]','deploy-pages@v4','upload-pages-artifact@v3','path: site','schedule:','needs.sync.outputs.changed','test_append.py']
-        self.check('S07_CI',all(x in wf for x in checks_ci), 'Push/schedule checks, isolated package job, deploy gated on checks and packaging')
+        checks_ci=['scripts/agent_guard.py','needs: [sync, check]','needs: [sync, check, package]','deploy-pages@v4','upload-pages-artifact@v3','path: site','schedule:','needs.sync.outputs.configured','test_append.py']
+        recovery_condition="needs.check.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (needs.sync.result == 'success' && needs.sync.outputs.configured == 'true'))"
+        self.check('S07_CI',all(x in wf for x in checks_ci) and recovery_condition in wf, 'Push/schedule checks, isolated package job, deploy gated on checks and packaging')
         sync_markers=['scripts/sync_drive.py','ENGLISH_DRIVE_SA_JSON','ENGLISH_DRIVE_FOLDER_ID',
                       'contents: write','python tests/test_drive_sync.py','needs: sync',
-                      'needs.sync.outputs.changed', 'git push origin HEAD:main', '37 15 * * *']
+                      'needs.sync.outputs.configured', '--append-base HEAD', 'git push origin HEAD:main', '37 15 * * *']
         self.check('S12_DRIVE_AUTOMATION',all(x in wf for x in sync_markers) and
                    'pull_request_target:' not in wf and
                    (ROOT/'scripts/lesson_from_docs.py').is_file() and
                    (ROOT/'scripts/sync_drive.py').is_file(),
                    'Only default-branch scheduled/dispatch read may use Google secrets; no-plaintext pipeline')
         self.check('S10_PAGES_SCOPE', 'path: .' not in wf and 'site/assets' in wf and 'site/data' in wf and 'site/data/records' in wf and 'site/' in wf and all(f'cp {x}' in wf for x in ['index.html .nojekyll site/','assets/app.css assets/app.js site/assets/','data/lessons.enc.json data/additions.json site/data/']), 'GitHub Pages serves minimal static assets and sealed data only')
+        if args.append_base:
+            self.check('S13_APPEND_ONLY',verify_append_transition(ROOT,args.append_base),
+                       'Precommit Git transition preserves baseline, key and every existing ciphertext; only new sealed records and manifest may change')
         if args.private_key:
             try:
                 import gzip
@@ -153,4 +193,4 @@ class Guard:
         return 0 if summary['status']=='PASS' else 1
 
 if __name__=='__main__':
-    a=argparse.ArgumentParser();a.add_argument('--private-key');a.add_argument('--expected-count',type=int,default=0);a.add_argument('--report');sys.exit(Guard().execute(a.parse_args()))
+    a=argparse.ArgumentParser();a.add_argument('--append-base',help='Pre-sync Git ref for append-only gate');a.add_argument('--private-key');a.add_argument('--expected-count',type=int,default=0);a.add_argument('--report');sys.exit(Guard().execute(a.parse_args()))
