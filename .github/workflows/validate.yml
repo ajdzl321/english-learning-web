@@ -120,6 +120,15 @@ jobs:
           python tests/test_pipeline.py
           python tests/test_append.py
           python tests/test_drive_sync.py
+      # Browser UI regression uses only synthetic lessons and never a private key.
+      - name: Install synthetic browser smoke dependencies
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps chromium
+      - name: Synthetic mobile UI smoke (no personal data)
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: python tests/test_browser_smoke.py
       - name: Store metadata-only validation report
         if: always()
         uses: actions/upload-artifact@v4

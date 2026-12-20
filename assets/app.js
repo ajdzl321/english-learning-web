@@ -3,7 +3,8 @@
   const $ = id => document.getElementById(id);
   const dbName = 'english-learning-web-private-key-v1';
   const storeName = 'credentials';
-  let pack = null, lessons = [], currentKey = null, selectedId = '', activeTab='sentences', practiceQueue=[], practiceIndex=0, mistakes={};
+  let pack = null, lessons = [], currentKey = null, selectedId = '', activeTab='sentences', practiceQueue=[], practiceIndex=0, mistakes={}, navExpanded=false;
+  const navPreviewCount=3;
   const tabs = [['sentences','문장 비교'],['vocab','핵심 표현 10'],['expansion','응용 12문장'],['quiz','복습 퀴즈']];
   const enc = new TextEncoder();
   const escapeHTML = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -86,9 +87,27 @@
   const selected=()=>lessons.find(x=>x.id===selectedId);
   function matches(){const search=$('search').value.trim().toLowerCase(),date=$('date').value;return lessons.filter(l=>(!date||l.date.startsWith(date))&&(!search||[l.date,l.title,...Object.values(l.tabs)].join(' ').toLowerCase().includes(search)));}
   function updateDates(){const yearMonths=new Set(lessons.map(l=>l.date.slice(0,7)));const dates=[...new Set(lessons.map(l=>l.date))];$('date').replaceChildren();const option=(val,label)=>{const o=document.createElement('option');o.value=val;o.textContent=label;$('date').append(o)};option('','전체 기록');[...yearMonths].sort().reverse().forEach(x=>option(x,x+' 월별'));dates.sort().reverse().forEach(x=>option(x,x));}
+  function renderNav(list){
+    const canExpand=list.length>navPreviewCount;
+    if(!canExpand)navExpanded=false;
+    let visible=navExpanded?list:list.slice(0,navPreviewCount);
+    // Keep an older selected lesson reachable when collapsing the list.
+    if(!navExpanded&&canExpand&&!visible.some(l=>l.id===selectedId)){
+      const selectedEntry=list.find(l=>l.id===selectedId);
+      if(selectedEntry)visible=[...list.slice(0,navPreviewCount-1),selectedEntry];
+    }
+    const count=$('recordCount'),nav=$('lessonNav'),toggle=$('lessonNavToggle');
+    count.textContent=`${visible.length} / ${list.length}건 표시`;
+    nav.dataset.expanded=String(navExpanded);
+    toggle.hidden=!canExpand;
+    toggle.setAttribute('aria-expanded',String(navExpanded));
+    toggle.textContent=navExpanded?'목록 접기':`전체 ${list.length}건 펼치기`;
+    nav.replaceChildren();
+    for(const l of visible){const b=document.createElement('button');b.className='lesson-btn';b.type='button';b.dataset.id=l.id;b.setAttribute('aria-pressed',String(l.id===selectedId));const date=document.createElement('span');date.className='lesson-date';date.textContent=l.date;const title=document.createElement('span');title.className='lesson-name';title.textContent=l.title;b.append(date,title);nav.append(b);}
+    if(!navExpanded)nav.scrollTop=0;
+  }
   function render(){const list=matches();if(!list.some(x=>x.id===selectedId))selectedId=list[0]?.id||'';
-    $('recordCount').textContent=`${list.length} / ${lessons.length}건`;
-    $('lessonNav').replaceChildren();for(const l of list){const b=document.createElement('button');b.className='lesson-btn';b.type='button';b.dataset.id=l.id;b.setAttribute('aria-pressed',String(l.id===selectedId));const date=document.createElement('span');date.className='lesson-date';date.textContent=l.date;const title=document.createElement('span');title.className='lesson-name';title.textContent=l.title;b.append(date,title);$('lessonNav').append(b);}
+    renderNav(list);
     const lesson=selected();if(!lesson){$('detail').innerHTML='<div class="empty">검색 결과가 없습니다.</div>';return;}
     const docLink=(typeof lesson.doc==='string' && lesson.doc.startsWith('https://docs.google.com/'))?`<a href="${escapeHTML(lesson.doc)}" target="_blank" rel="noopener noreferrer">Google Docs 원본 ↗</a>`:'';
     $('detail').innerHTML=`<div class="detail-header"><div><span class="lesson-date">${escapeHTML(lesson.date)}</span><h2>${escapeHTML(lesson.title)}</h2></div>${docLink}</div><div class="tabs" role="tablist">${tabs.map(([key,label])=>`<button type="button" class="tab ${activeTab===key?'active':''}" data-tab="${key}" aria-selected="${activeTab===key}">${label}</button>`).join('')}</div><div class="lesson-body">${lesson.tabs[activeTab]||''}</div>`;
@@ -102,7 +121,9 @@
   function grade(wrong){const card=practiceQueue[practiceIndex];if(!card)return;if(wrong)mistakes[card.id]=true;else delete mistakes[card.id];try{localStorage.setItem('english-web-wrong-v1',JSON.stringify(mistakes))}catch{}nextCard();}
   $('lessonNav').addEventListener('click',e=>{const b=e.target.closest('.lesson-btn');if(!b)return;selectedId=b.dataset.id;activeTab='sentences';render();if(window.innerWidth<801)$('detail').scrollIntoView({behavior:'smooth',block:'start'});});
   $('detail').addEventListener('click',e=>{const tab=e.target.closest('[data-tab]');if(tab){activeTab=tab.dataset.tab;render();return;}const speak=e.target.closest('.speak');if(speak){const phrase=speak.closest('.sentence')?.querySelector('.said')?.textContent;if(phrase)play(phrase);}});
-  $('search').addEventListener('input',render);$('date').addEventListener('change',render);
+  $('lessonNavToggle').addEventListener('click',()=>{navExpanded=!navExpanded;renderNav(matches());});
+  function resetNavAndRender(){navExpanded=false;render();}
+  $('search').addEventListener('input',resetNavAndRender);$('date').addEventListener('change',resetNavAndRender);
   $('refresh').addEventListener('click',refresh);
   $('privateKey').addEventListener('change',async e=>{const f=e.target.files?.[0];if(!f)return;safeStatus('개인 키 확인 중…');try{if(!pack)pack=await getPack();await unlockWith(await readPem(f),true)}catch(error){safeStatus('키를 사용할 수 없습니다. 파일이 맞는지 확인하세요. ('+error.message+')')}finally{e.target.value=''}});
   $('forgetKey').addEventListener('click',async()=>{if(!confirm('이 기기에 저장된 개인 키를 삭제할까요? 다시 열려면 복구용 .pem 파일이 필요합니다.'))return;await dbClear();currentKey=null;lessons=[];$('locked').hidden=false;$('content').hidden=true;$('stats').hidden=true;('speechSynthesis' in window)&&speechSynthesis.cancel();safeStatus('이 기기에 저장된 키를 삭제했습니다.');});

@@ -29,7 +29,7 @@
       <section id="content" hidden>
         <div class="toolbar surface"><div class="filter"><label for="search">학습 내용 검색</label><input id="search" type="search" placeholder="예: housework, 진공, fall behind" autocomplete="off"></div><div class="filter"><label for="date">학습 날짜</label><select id="date"><option value="">전체 기록</option></select></div><div class="filter"><label for="rate">발음 속도</label><select id="rate"><option value="0.75">0.75× 느리게</option><option selected value="1">1× 보통</option><option value="1.15">1.15× 빠르게</option></select></div></div>
         <div class="columns">
-          <aside class="sidebar surface"><div class="section-title"><h2>날짜별 학습</h2><span id="recordCount" class="meta"></span></div><div id="lessonNav" class="lesson-nav" aria-label="학습 기록 목록"></div></aside>
+          <aside class="sidebar surface"><div class="section-title"><h2>날짜별 학습</h2><span id="recordCount" class="meta" aria-live="polite"></span></div><div id="lessonNav" class="lesson-nav" aria-label="학습 기록 목록"></div><button id="lessonNavToggle" class="button secondary lesson-nav-toggle" type="button" aria-controls="lessonNav" aria-expanded="false" hidden>전체 기록 펼치기</button></aside>
           <section class="details surface" id="detail" aria-label="선택한 학습 내용">
             <div class="empty">학습 기록을 선택하세요.</div>
           </section>

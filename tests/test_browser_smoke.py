@@ -3,7 +3,8 @@
 
 This environment blocks Chromium navigation, so the test loads the *unaltered*
 application JavaScript into a synthetic document and mocks network/WebCrypto
-responses with a previously verified, locally decrypted dataset.
+responses with synthetic lessons by default, or a locally decrypted baseline
+when --private-key is explicitly supplied.
 
 Actual AES/RSA cryptography is separately checked by Agent-S S08.
 Browser secure-origin, on-device Key persistence, and live Pages serving require
@@ -17,6 +18,8 @@ import gzip
 import json
 import re
 from pathlib import Path
+from datetime import date, timedelta
+import os
 from playwright.sync_api import sync_playwright
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -33,8 +36,26 @@ def get_payload(key_file):
     plain=gzip.decompress(AESGCM(aes).decrypt(raw('iv'),raw('ciphertext'),None))
     return json.loads(plain)
 
-def run(private_key,screenshots=None):
-    data=get_payload(private_key)
+def synthetic_payload():
+    lessons=[]
+    for i in range(16):
+        ident=f'synthetic-lesson-{i:02d}'
+        d=(date(2026,12,15)-timedelta(days=i)).isoformat()
+        title='Synthetic housework exercise' if i==9 else f'Synthetic lesson {i+1}'
+        tabs={
+            'sentences':'<div class="sentence"><button class="speak">Listen</button><p class="said">Practice this sentence.</p></div>',
+            'vocab':''.join('<div class="vitem">Synthetic word</div>' for _ in range(10)),
+            'expansion':''.join('<details><summary>Synthetic practice</summary><p>Answer</p></details>' for _ in range(12)),
+            'quiz':''.join('<details><summary>Synthetic quiz</summary><p>Answer</p></details>' for _ in range(4 if i<13 else 3))
+        }
+        cards=[{'id':ident+':writing:1','type':'writing','q':'Write','a':'Answer'}]
+        cards.extend({'id':f'{ident}:expansion:{j}','type':'expansion','q':'Practice','a':'Answer'} for j in range(12))
+        cards.extend({'id':f'{ident}:quiz:{j}','type':'quiz','q':'Quiz','a':'Answer'} for j in range(4 if i<13 else 3))
+        lessons.append({'id':ident,'date':d,'title':title,'doc':None,'tabs':tabs,'cards':cards})
+    return {'schema':1,'lessons':lessons,'counts':{'lessons':16,'expressions':160,'expansion':192,'quiz':61,'writing':16}}
+
+def run(private_key=None,screenshots=None):
+    data=get_payload(private_key) if private_key else synthetic_payload()
     # Fake WebCrypto only for the UI test, so UI uses real, unchanged application JS.
     zipped=gzip.compress(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode('utf8'))
     gz64=base64.b64encode(zipped).decode()
@@ -44,7 +65,7 @@ def run(private_key,screenshots=None):
     second={'schema':1,'lessons':[extra],'counts':{'lessons':1,'expressions':10,'expansion':12,'quiz':4,'writing':1}}
     extra64=base64.b64encode(gzip.compress(json.dumps(second,ensure_ascii=False,separators=(',',':')).encode('utf8'))).decode()
     with sync_playwright() as pl:
-        browser=pl.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+        browser=pl.chromium.launch(headless=True,executable_path=os.environ.get('ELW_CHROMIUM_EXECUTABLE') or None,args=['--no-sandbox'])
         context=browser.new_context(viewport={'width':390,'height':844},device_scale_factor=2,is_mobile=True,has_touch=True)
         page=context.new_page()
         errors=[];page.on('pageerror',lambda err:errors.append(str(err)))
@@ -81,14 +102,38 @@ def run(private_key,screenshots=None):
         assert page.locator('#s-vocab').inner_text()=='160'
         assert page.locator('#s-exp').inner_text()=='192'
         assert page.locator('#s-quiz').inner_text()=='61'
+        assert page.locator('.lesson-btn').count()==3
+        toggle=page.locator('#lessonNavToggle')
+        assert toggle.get_attribute('aria-expanded')=='false'
+        assert page.locator('#recordCount').inner_text()=='3 / 16건 표시'
+        toggle.click()
         assert page.locator('.lesson-btn').count()==16
+        assert toggle.get_attribute('aria-expanded')=='true'
+        assert page.locator('#lessonNav').evaluate('(e) => e.scrollHeight > e.clientHeight')
+        older=page.locator('.lesson-btn').nth(9)
+        old_id=older.get_attribute('data-id')
+        older.click()
+        toggle.click()
+        assert page.locator('.lesson-btn').count()==3
+        assert page.locator('.lesson-btn[aria-pressed="true"]').get_attribute('data-id')==old_id
+        assert toggle.get_attribute('aria-expanded')=='false'
         assert '2026-12-15' in page.locator('#lastDate').inner_text()
         page.locator('#search').fill('housework')
-        assert 0<page.locator('.lesson-btn').count()<16
+        assert 0<page.locator('.lesson-btn').count()<=3
+        if not private_key:
+            assert page.locator('.lesson-btn').count()==1
+            assert 'housework' in page.locator('.lesson-btn').inner_text()
+            assert toggle.is_hidden()
+        page.locator('#search').fill('this-string-cannot-match-a-synthetic-lesson')
+        assert page.locator('.lesson-btn').count()==0
+        assert toggle.is_hidden()
+        assert '검색 결과가 없습니다' in page.locator('#detail').inner_text()
         page.locator('#search').fill('')
         page.locator('#date').select_option('2026-12-15')
         assert page.locator('.lesson-btn').count()==1
+        assert toggle.is_hidden()
         page.locator('#date').select_option('')
+        assert page.locator('.lesson-btn').count()==3
         page.locator('button[data-tab="vocab"]').first.click()
         assert page.locator('.lesson-body .vitem').count()==10
         page.locator('button[data-tab="expansion"]').first.click()
@@ -111,12 +156,17 @@ def run(private_key,screenshots=None):
         # Simulate a new encrypted record appearing on GitHub and refreshing.
         page.evaluate('window.__incrementalMode=true')
         page.locator('#refresh').click()
-        page.wait_for_timeout(100)
+        page.wait_for_function("document.getElementById('s-lessons').textContent === '17'")
         assert page.locator('#s-lessons').inner_text()=='17'
         assert page.locator('#s-vocab').inner_text()=='170'
         assert page.locator('#s-exp').inner_text()=='204'
         assert page.locator('#s-quiz').inner_text()=='65'
+        assert page.locator('.lesson-btn').count()==3
+        assert page.locator('#recordCount').inner_text()=='3 / 17건 표시'
+        toggle.click()
         assert page.locator('.lesson-btn').count()==17
+        toggle.click()
+        assert page.locator('.lesson-btn').count()==3
         assert '2027-01-01' in page.locator('#lastDate').inner_text()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'),'Mobile horizontal overflow'
         if screenshots:
@@ -124,7 +174,7 @@ def run(private_key,screenshots=None):
             page.screenshot(path=str(Path(screenshots)/'mobile_unlocked.png'),full_page=True)
         assert not errors,errors
         browser.close()
-        print('MOBILE_UI_MOCK_SMOKE_PASS: 16→17 lessons after encrypted append, 160→170 expressions, 192→204 expansions, 61→65 quizzes; search, date, tabs, practice, refresh, responsive')
+        print('MOBILE_UI_MOCK_SMOKE_PASS: 16→17 lessons after encrypted append, 160→170 expressions, 192→204 expansions, 61→65 quizzes; search, date, compact expand/collapse, older selection, tabs, practice, refresh, responsive')
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--private-key',required=True);p.add_argument('--screenshots');a=p.parse_args();run(a.private_key,a.screenshots)
+    p=argparse.ArgumentParser();p.add_argument('--private-key',help='Optional trusted local reader key; omit for synthetic UI-only smoke');p.add_argument('--screenshots');a=p.parse_args();run(a.private_key,a.screenshots)
