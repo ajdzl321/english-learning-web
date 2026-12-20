@@ -71,3 +71,12 @@ sync with no new Docs also republishes the checked encrypted snapshot to recover
 a previous incomplete Pages deployment. Schedules and the source format are
 unchanged; a green synthetic CI run is not proof of live Drive/Pages or browser
 decryption. See [the verification checklist](docs/GOOGLE_DRIVE_SYNC.md).
+
+
+## V1.3.3 · compact lesson navigation
+
+The date-based lesson list opens with at most three matching records. Expand to
+show every matching record, or collapse while keeping the selected lesson visible.
+Date and text filters search the entire archive, not just the three visible
+records. The expanded mobile list scrolls within a limited height. Existing
+encrypted records, keys, schedules and practice features are unchanged.

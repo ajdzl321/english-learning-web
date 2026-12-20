@@ -132,7 +132,7 @@ class Guard:
         try:
             page=(ROOT/'index.html').read_text('utf-8'); js=(ROOT/'assets/app.js').read_text('utf-8')
             parser=Scanner();parser.feed(page)
-            ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus','updateStatus'}
+            ids={'locked','privateKey','content','stats','search','date','rate','refresh','lessonNav','lessonNavToggle','detail','startPractice','practiceScope','practiceMode','practiceCard','markWrong','markRight','forgetKey','practiceStatus','updateStatus'}
             valid_markup=(not parser.errors and not parser.inline_scripts and len(parser.ids)==len(set(parser.ids)) and ids.issubset(parser.ids) and set(parser.links)=={'assets/app.css','assets/app.js'} and all((ROOT/p).is_file() for p in parser.links))
             csp='Content-Security-Policy' in page and "script-src 'self'" in page
             no_external=not re.search(r'\bhttps?://(?!docs\.google\.com)',js)
